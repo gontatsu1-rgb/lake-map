@@ -360,7 +360,7 @@ $('rec').onclick = () => {
 let points = [], editing = null, target = null, targetLine = null;
 const pins = L.layerGroup().addTo(map);
 async function loadPoints() {
-  points = await dbAll('points');
+  points = (await dbAll('points')).filter(p => !p.del);
   pins.clearLayers();
   for (const p of points) {
     const label = document.createElement('span');
@@ -405,7 +405,7 @@ $('editForm').onsubmit = async e => {
   e.preventDefault();
   const { from, ...p } = editing;
   Object.assign(p, { id: p.id || uid(), name: $('pName').value.trim() || 'ポイント', note: $('pNote').value });
-  try { await dbPut('points', p); } catch { return alert('保存できませんでした。端末の空き容量を確認してください。'); }
+  try { await putPoint(p, !editing.id); } catch { return alert('保存できませんでした。端末の空き容量を確認してください。'); }
   $('edit').close();
   await loadPoints();
   toast('ポイントを保存しました');
@@ -413,7 +413,7 @@ $('editForm').onsubmit = async e => {
 $('pGo').onclick = () => { target = editing; $('edit').close(); startGps(); showTarget(); };
 $('pDel').onclick = async () => {
   if (!confirm(`「${editing.name}」を削除しますか？`)) return;
-  await dbDel('points', editing.id);
+  await dropPoint(editing);
   $('edit').close();
   loadPoints();
 };
@@ -453,7 +453,7 @@ async function removeTrack(t) {
 async function listPoints() {
   const here = pos ? pos.ll : map.getCenter(), dist = p => here.distanceTo([p.lat, p.lng]);
   $('pointList').replaceChildren(...[...points].sort((a, b) => dist(a) - dist(b)).map(p =>
-    item(p.name, `${pos ? '現在地' : '画面中央'}から ${fmtDist(dist(p))}${p.depth ? `・水深 ${depthText(p)}` : ''}`,
+    item(p.name, `${pos ? '現在地' : '画面中央'}から ${fmtDist(dist(p))}${p.depth ? `・水深 ${depthText(p)}` : ''}${!sync ? '' : p.sp !== sync.sp ? '・この端末だけ' : p.dirty ? '・未送信' : ''}`,
       ['地図', () => { setFollow(false); $('points').close(); map.setView([p.lat, p.lng], Math.max(15, map.getZoom())); }],
       ['開く', () => openEdit(p)])));
   if (!points.length) $('pointList').append(empty('まだありません。地図の「登録」で追加できます。'));
@@ -486,7 +486,7 @@ async function fromGpx(text) {
     const a = at(w), name = txt(w, 'name').slice(0, 60) || 'ポイント';
     if (!a || points.some(p => p.name === name && p.lat === a[0] && p.lng === a[1])) continue;
     const s = await sounding(L.latLng(a)).catch(() => null);
-    await dbPut('points', { id: uid(), name, note: txt(w, 'desc') || txt(w, 'cmt'), lat: a[0], lng: a[1], depth: s && s.d, coarse: !!s && s.coarse, t: when(w) });
+    await putPoint({ id: uid(), name, note: (txt(w, 'desc') || txt(w, 'cmt')).slice(0, 4000), lat: a[0], lng: a[1], depth: s && s.d, coarse: !!s && s.coarse, t: when(w) }, true);
     np++;
   }
   for (const t of all(doc, 'trk')) {
@@ -726,6 +726,7 @@ showDepth();
 savedPill();
 loadPoints().catch(() => toast('端末内の保存領域を開けません。プライベートブラウズでは使えないことがあります。'));
 loadAreas().catch(() => {});
+initSync();
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
   navigator.serviceWorker.ready.then(() => { shellOk = true; savedPill(); });

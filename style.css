@@ -80,3 +80,12 @@ progress{width:100%;height:14px;margin-top:12px;accent-color:var(--float)}
   #target{top:66px;right:calc(env(safe-area-inset-right) + 10px)}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.sharerow{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding-bottom:10px}
+.sharerow span{flex:1;min-width:0;font-size:14px;line-height:1.45;overflow-wrap:anywhere}
+.msg{white-space:pre-line}
+.msg:empty{display:none}
+#shareMsg{background:#dceaec;border-radius:8px;padding:8px 12px}
+.code{font:700 21px/1.5 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;-webkit-user-select:all;user-select:all}
+#codeQr svg{display:block;width:200px;height:200px;margin:12px 0;background:#fff}
+button:disabled{opacity:.5}

@@ -1,0 +1,27 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function okPoint(id) {
+      let d = request.resource.data;
+      return id.size() <= 40
+        && d.keys().hasOnly(['name', 'note', 'lat', 'lng', 'depth', 'coarse', 't', 'm', 'del', 's'])
+        && d.keys().hasAll(['name', 'note', 'lat', 'lng', 'm', 'del', 's'])
+        && d.name is string && d.name.size() <= 60
+        && d.note is string && d.note.size() <= 4000
+        && d.lat is number && d.lat >= -90 && d.lat <= 90
+        && d.lng is number && d.lng >= -180 && d.lng <= 180
+        && d.get('depth', 0) is number && d.get('coarse', false) is bool && d.get('t', 0) is number
+        && d.m is number && d.del is bool && d.s == request.time;
+    }
+    // ログイン: 本人だけが読み書きできる
+    match /users/{uid}/points/{id} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid && okPoint(id);
+    }
+    // 共有コード: コードを知っている人だけが読み書きできる（コードの一覧は誰も取得できない）
+    match /shared/{code}/points/{id} {
+      allow read: if code.matches('[0-9A-Z]{20}');
+      allow create, update: if code.matches('[0-9A-Z]{20}') && okPoint(id);
+    }
+  }
+}
