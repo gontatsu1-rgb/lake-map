@@ -1,0 +1,648 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const HOST = 'https://cyberjapandata.gsi.go.jp/xyz/';
+const MAX_NATIVE = { std: 18, seamlessphoto: 18, lakedata: 18, lake1: 17, lakedepth: 14 };
+const tileUrl = (l, z, x, y) => `${HOST}${l}/${z}/${x}/${y}.${l === 'seamlessphoto' ? 'jpg' : 'png'}`;
+
+/* ---------- 端末内の保存領域 ---------- */
+const dbp = new Promise((ok, ng) => {
+  const r = indexedDB.open('lakemap', 1);
+  r.onupgradeneeded = () => {
+    r.result.createObjectStore('tiles');
+    for (const s of ['points', 'tracks', 'areas']) r.result.createObjectStore(s, { keyPath: 'id' });
+  };
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => ng(r.error);
+});
+async function store(name, mode, fn) {
+  const t = (await dbp).transaction(name, mode), q = fn(t.objectStore(name));
+  return new Promise((ok, ng) => {
+    t.oncomplete = () => ok(q && q.result);
+    t.onabort = t.onerror = () => ng(t.error || new Error('保存に失敗しました'));
+  });
+}
+const dbAll = n => store(n, 'readonly', s => s.getAll());
+const dbPut = (n, v) => store(n, 'readwrite', s => s.put(v));
+const dbDel = (n, k) => store(n, 'readwrite', s => s.delete(k));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const pref = (k, v) => {
+  try {
+    if (v === undefined) return JSON.parse(localStorage.getItem(k));
+    localStorage.setItem(k, JSON.stringify(v));
+  } catch { return null; }
+};
+
+let toastTimer;
+function toast(m) {
+  $('toast').textContent = m;
+  $('toast').classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('on'), 4000);
+}
+
+/* ---------- タイル取得: 端末内 → 通信。null は「データなし(404)」、通信不可は例外 ---------- */
+async function fetchTile(url) {
+  const r = await fetch(url, { signal: AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.arrayBuffer();
+}
+async function getTile(url) {
+  const hit = await store('tiles', 'readonly', s => s.get(url)).catch(() => null);
+  return hit ? hit.b : fetchTile(url);
+}
+const toBitmap = buf => createImageBitmap(new Blob([buf]), { colorSpaceConversion: 'none' })
+  .catch(() => createImageBitmap(new Blob([buf])));
+function tileCanvas(layer, c, done) {
+  const cv = L.DomUtil.create('canvas');
+  cv.width = cv.height = 256;
+  layer.paint(cv, c).then(() => done(null, cv), e => done(e, cv));
+  return cv;
+}
+
+// 保存していない細かい縮尺は、粗い縮尺のタイルを拡大して埋める
+const TileLayer = L.GridLayer.extend({
+  initialize(name, o) { this.name = name; L.GridLayer.prototype.initialize.call(this, o); },
+  createTile(c, done) { return tileCanvas(this, c, done); },
+  async paint(cv, c) {
+    for (let up = Math.max(0, c.z - MAX_NATIVE[this.name]); up <= 7 && c.z - up >= 5; up++) {
+      let buf;
+      try { buf = await getTile(tileUrl(this.name, c.z - up, c.x >> up, c.y >> up)); } catch { continue; }
+      if (!buf) return;
+      const bm = await toBitmap(buf), n = 2 ** up, s = 256 / n;
+      cv.getContext('2d').drawImage(bm, (c.x % n) * s, (c.y % n) * s, s, s, 0, 0, 256, 256);
+      bm.close();
+      return;
+    }
+  }
+});
+
+/* ---------- 水深（湖水深タイル: 縮尺14、RGB値から 0.01m 単位で復元） ---------- */
+const depthCache = new Map();
+async function loadDepth(x, y) {
+  const buf = await getTile(tileUrl('lakedepth', 14, x, y));
+  if (!buf) return null;
+  const bm = await toBitmap(buf), cv = document.createElement('canvas');
+  cv.width = cv.height = 256;
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  g.drawImage(bm, 0, 0);
+  bm.close();
+  const d = g.getImageData(0, 0, 256, 256).data, out = new Float32Array(65536);
+  for (let i = 0, j = 0; i < 65536; i++, j += 4) {
+    const v = d[j] * 65536 + d[j + 1] * 256 + d[j + 2];
+    out[i] = v === 8388608 ? NaN : (v < 8388608 ? v : v - 16777216) / 100;
+  }
+  return out;
+}
+function depthGrid(x, y) {
+  const k = x + '/' + y;
+  let p = depthCache.get(k);
+  if (p) depthCache.delete(k);
+  else { p = loadDepth(x, y); p.catch(() => depthCache.delete(k)); }
+  depthCache.set(k, p); // 最近使ったものを後ろへ
+  if (depthCache.size > 60) depthCache.delete(depthCache.keys().next().value);
+  return p;
+}
+async function depthAt(ll) { // 数値 / NaN=データなし / 例外=未保存かつ圏外
+  const p = L.CRS.EPSG3857.latLngToPoint(ll, 14), x = Math.floor(p.x / 256), y = Math.floor(p.y / 256);
+  const g = await depthGrid(x, y);
+  return g ? g[Math.floor(p.y - y * 256) * 256 + Math.floor(p.x - x * 256)] : NaN;
+}
+function sample(g, fx, fy) {
+  const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(255, x0 + 1), y1 = Math.min(255, y0 + 1), a = fx - x0, b = fy - y0;
+  const v = (g[y0 * 256 + x0] * (1 - a) + g[y0 * 256 + x1] * a) * (1 - b) + (g[y1 * 256 + x0] * (1 - a) + g[y1 * 256 + x1] * a) * b;
+  return v === v ? v : g[Math.round(fy) * 256 + Math.round(fx)];
+}
+const clamp = v => Math.min(255, Math.max(0, v));
+const BandLayer = L.GridLayer.extend({
+  createTile(c, done) { return tileCanvas(this, c, done); },
+  async paint(cv, c) {
+    const ctx = cv.getContext('2d'), { lo, hi } = this.options;
+    // 水深タイル(tx,ty)の (sx,sy) から一辺 sn を、キャンバスの (dx,dy) 一辺 dn に描く
+    const draw = async (tx, ty, sx, sy, sn, dx, dy, dn) => {
+      const g = await depthGrid(tx, ty).catch(() => null);
+      if (!g) return;
+      const im = ctx.createImageData(dn, dn);
+      for (let j = 0, o = 0; j < dn; j++) for (let i = 0; i < dn; i++, o += 4) {
+        const v = sample(g, clamp(sx + (i + .5) * sn / dn - .5), clamp(sy + (j + .5) * sn / dn - .5));
+        if (v >= lo && v <= hi) im.data.set([255, 106, 19, 150], o);
+      }
+      ctx.putImageData(im, dx, dy);
+    };
+    if (c.z >= 14) {
+      const up = c.z - 14, n = 2 ** up, s = 256 / n;
+      return draw(c.x >> up, c.y >> up, (c.x % n) * s, (c.y % n) * s, s, 0, 0, 256);
+    }
+    const n = 2 ** (14 - c.z), s = 256 / n, jobs = [];
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) jobs.push(draw(c.x * n + i, c.y * n + j, 0, 0, 256, i * s, j * s, s));
+    await Promise.all(jobs);
+  }
+});
+
+/* ---------- 地図 ---------- */
+const view = pref('view') || { lat: 35.2075, lng: 139.0015, z: 13 };
+const map = L.map('map', { zoomControl: false, minZoom: 5, maxZoom: 19 }).setView([view.lat, view.lng], view.z);
+map.attributionControl.setPrefix(false).addAttribution('出典: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 地理院タイル</a>');
+for (const [n, z] of [['lake', 250], ['band', 260]]) map.createPane(n).style.zIndex = z;
+L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
+
+const opt = Object.assign({ base: 'std', lakeOpacity: .85, bandOn: false, bandMin: 5, bandMax: 10 }, pref('opt'));
+let baseLayer, lakeLayer, bandLayer, kind;
+function setBase() {
+  if (baseLayer) baseLayer.remove();
+  baseLayer = new TileLayer(opt.base, { maxZoom: 19 }).addTo(map);
+}
+const nearestLake = c => LAKES.reduce((a, l) => { const d = c.distanceTo([l[2], l[3]]); return d < a.d ? { d, l } : a; }, { d: Infinity }).l;
+function setLake() {
+  const c = map.getCenter(), l = nearestLake(c), sel = LAKES[$('lake').value];
+  // 同じ座標で登録された湖（大沼・小沼）は、選んだ方の表示を保つ
+  if (!sel || sel[2] !== l[2] || sel[3] !== l[3]) $('lake').value = c.distanceTo([l[2], l[3]]) < 40000 ? LAKES.indexOf(l) : '';
+  if (kind === l[5]) return;
+  kind = l[5];
+  if (lakeLayer) lakeLayer.remove();
+  map.getPane('lake').classList.toggle('lake1', kind === 'lake1'); // 古い湖沼図は白地なので下の地図に掛け合わせる
+  lakeLayer = new TileLayer(kind, { pane: 'lake', minZoom: 11, maxZoom: 19, opacity: opt.lakeOpacity }).addTo(map);
+  $('bandNote').textContent = kind === 'lake1'
+    ? 'この湖には水深の数値データがないため、色分けと水深表示は使えません。湖沼図の等深線をご覧ください。'
+    : '地図をある程度拡大すると表示されます。';
+}
+function setBand() {
+  if (bandLayer) bandLayer.remove();
+  bandLayer = null;
+  const lo = Math.min(opt.bandMin, opt.bandMax), hi = Math.max(opt.bandMin, opt.bandMax);
+  if (opt.bandOn) bandLayer = new BandLayer({ pane: 'band', minZoom: 12, maxZoom: 19, lo, hi }).addTo(map);
+}
+const groups = {};
+$('lake').append(new Option('湖を選ぶ', ''));
+LAKES.forEach((l, i) => {
+  groups[l[1]] ||= Object.assign(document.createElement('optgroup'), { label: l[1] });
+  groups[l[1]].append(new Option(`${l[0]}（最大 ${l[6].replace(/[()]/g, '')}m）`, i));
+});
+$('lake').append(...Object.values(groups));
+$('lake').onchange = e => {
+  const l = LAKES[e.target.value];
+  if (!l) return;
+  setFollow(false);
+  map.setView([l[2], l[3]], Math.max(11, l[4] - (innerWidth < 700 ? 1 : 0)), { animate: false });
+};
+$('zin').onclick = () => map.zoomIn();
+$('zout').onclick = () => map.zoomOut();
+
+/* ---------- 計器 ---------- */
+let pos = null, follow = false, depthSeq = 0;
+async function showDepth() {
+  const n = ++depthSeq, live = follow && pos;
+  let t;
+  try { const d = await depthAt(live ? pos.ll : map.getCenter()); t = d === d ? d.toFixed(1) + ' m' : '--'; } catch { t = '未保存'; }
+  if (n !== depthSeq) return;
+  $('depthLabel').textContent = live ? '現在地の水深' : '中心の水深';
+  $('depth').textContent = t;
+}
+const DIR = ['北', '北北東', '北東', '東北東', '東', '東南東', '南東', '南南東', '南', '南南西', '南西', '西南西', '西', '西北西', '北西', '北北西'];
+const dirName = d => DIR[Math.round(d / 22.5) % 16];
+const fmtDist = m => m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(m < 10000 ? 2 : 1) + ' km';
+function bearing(a, b) {
+  const r = Math.PI / 180, dl = (b.lng - a.lng) * r, p = a.lat * r, q = b.lat * r;
+  return (Math.atan2(Math.sin(dl) * Math.cos(q), Math.cos(p) * Math.sin(q) - Math.sin(p) * Math.cos(q) * Math.cos(dl)) / r + 360) % 360;
+}
+
+/* ---------- GPS ---------- */
+let watch = null, me, ring, courseRef = null, course = null, compass = null, lock = null, firstFix = false;
+const ARROW = '<svg viewBox="0 0 44 44"><path d="M22 4 35 38 22 31 9 38Z" fill="#ff6a13" stroke="#fff" stroke-width="3" stroke-linejoin="round"/></svg>';
+const DOT = '<svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="11" fill="#ff6a13" stroke="#fff" stroke-width="4"/></svg>';
+function setFollow(v) {
+  follow = v;
+  $('gps').setAttribute('aria-pressed', v);
+  $('cross').hidden = !!(v && pos);
+  if (v && pos) map.setView(pos.ll, firstFix ? Math.max(map.getZoom(), 15) : map.getZoom(), { animate: false });
+  showDepth();
+}
+async function keepAwake() {
+  if (watch === null || document.hidden || lock || !navigator.wakeLock) return;
+  try { lock = await navigator.wakeLock.request('screen'); lock.onrelease = () => { lock = null; }; } catch { lock = null; }
+}
+function startGps() {
+  if (watch !== null) return;
+  if (!navigator.geolocation) return toast('この端末では位置情報を使えません');
+  const D = window.DeviceOrientationEvent;
+  if (D && D.requestPermission) D.requestPermission().then(r => { if (r === 'granted') addEventListener('deviceorientation', onCompass); }).catch(() => {});
+  watch = navigator.geolocation.watchPosition(onPos, e => {
+    if (e.code !== 1) { $('acc').textContent = '受信待ち'; return; }
+    navigator.geolocation.clearWatch(watch);
+    watch = null;
+    stopRec();
+    setFollow(false);
+    toast('位置情報が許可されていません。端末の「設定」→「プライバシーとセキュリティ」→「位置情報サービス」で許可してください。');
+  }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 30000 });
+  firstFix = true;
+  toast('GPSを受信しています');
+  keepAwake();
+}
+function onCompass(e) {
+  if (!(e.webkitCompassHeading >= 0)) return;
+  compass = (e.webkitCompassHeading + ((screen.orientation && screen.orientation.angle) || 0)) % 360;
+  turn();
+}
+function turn() {
+  if (!me) return;
+  const h = pos.speed > .8 && course !== null ? course : compass ?? course, el = me.getElement().firstChild, k = h === null ? 'dot' : 'arrow';
+  if (el.dataset.k !== k) { el.innerHTML = h === null ? DOT : ARROW; el.dataset.k = k; }
+  if (h !== null) el.firstChild.style.transform = `rotate(${h}deg)`;
+}
+function onPos(p) {
+  const c = p.coords, ll = L.latLng(c.latitude, c.longitude);
+  if (c.heading !== null && c.heading >= 0 && c.speed > .5) { course = c.heading; courseRef = ll; }
+  else if (!courseRef) courseRef = ll;
+  else if (courseRef.distanceTo(ll) > Math.max(8, c.accuracy)) { course = bearing(courseRef, ll); courseRef = ll; }
+  pos = { ll, acc: c.accuracy, speed: c.speed !== null && c.speed >= 0 ? c.speed : null, t: p.timestamp };
+  if (!me) {
+    ring = L.circle(ll, { radius: c.accuracy, color: '#ff6a13', weight: 1, fillOpacity: .1, interactive: false }).addTo(map);
+    me = L.marker(ll, { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [44, 44] }), interactive: false, zIndexOffset: 1000 }).addTo(map);
+  }
+  me.setLatLng(ll);
+  ring.setLatLng(ll).setRadius(c.accuracy);
+  turn();
+  $('speed').textContent = pos.speed === null ? '--' : (pos.speed * 3.6).toFixed(1);
+  $('course').textContent = course === null ? '--' : dirName(course);
+  $('acc').textContent = '±' + Math.round(c.accuracy) + 'm';
+  if (follow) { setFollow(true); firstFix = false; }
+  record();
+  showTarget();
+}
+$('gps').onclick = () => { startGps(); setFollow(!(follow && pos)); };
+map.on('dragstart', () => { if (follow) setFollow(false); });
+setInterval(() => {
+  if (pos && Date.now() - pos.t > 20000) { $('acc').textContent = '途絶'; $('speed').textContent = '--'; }
+}, 5000);
+document.addEventListener('visibilitychange', keepAwake);
+
+/* ---------- 航跡 ---------- */
+let track = null, trackLine = null;
+const shown = new Map();
+const segs = t => t.segs.map(s => s.map(p => [p[0], p[1]]));
+const gap = (a, b) => map.distance([a[0], a[1]], [b[0], b[1]]);
+const trackLen = t => t.segs.reduce((a, s) => a + s.reduce((d, p, i) => i ? d + gap(s[i - 1], p) : 0, 0), 0);
+function record() {
+  if (!track || !pos || pos.acc > 50) return;
+  const pt = [+pos.ll.lat.toFixed(6), +pos.ll.lng.toFixed(6), pos.t];
+  let s = track.segs[track.segs.length - 1];
+  const last = s && s[s.length - 1];
+  if (last && gap(last, pt) < 5) return;
+  // 画面を消すなどして途切れた区間は線でつながない
+  if (!last || (pt[2] - last[2] > 60000 && gap(last, pt) > 100)) track.segs.push(s = []);
+  s.push(pt);
+  trackLine.setLatLngs(segs(track));
+  dbPut('tracks', track).catch(() => toast('航跡を保存できません。端末の空き容量を確認してください。'));
+}
+function stopRec() {
+  if (!track) return;
+  if (track.segs.length) toast('航跡を保存しました');
+  else { trackLine.remove(); shown.delete(track.id); }
+  track = trackLine = null;
+  $('rec').setAttribute('aria-pressed', false);
+}
+$('rec').onclick = () => {
+  if (track) return stopRec();
+  startGps();
+  if (watch === null) return;
+  track = { id: uid(), name: new Date().toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }), segs: [] };
+  trackLine = L.polyline([], { color: '#c2185b', weight: 4 }).addTo(map);
+  shown.set(track.id, trackLine);
+  $('rec').setAttribute('aria-pressed', true);
+  toast('航跡の記録を始めました。画面は点けたままにしてください。');
+};
+
+/* ---------- ポイント ---------- */
+let points = [], editing = null, target = null, targetLine = null;
+const pins = L.layerGroup().addTo(map);
+async function loadPoints() {
+  points = await dbAll('points');
+  pins.clearLayers();
+  for (const p of points) {
+    const label = document.createElement('span');
+    label.textContent = p.name;
+    L.marker([p.lat, p.lng], { icon: L.divIcon({ className: '', html: '<div class="pin"></div>', iconSize: [22, 22], iconAnchor: [11, 26] }), alt: p.name })
+      .bindTooltip(label, { permanent: true, direction: 'right', offset: [12, -14], className: 'pinlabel' })
+      .on('click', () => openEdit(p)).addTo(pins);
+  }
+  if (target) target = points.find(p => p.id === target.id) || null;
+  showTarget();
+}
+function showTarget() {
+  $('target').hidden = !target;
+  if (targetLine) { targetLine.remove(); targetLine = null; }
+  if (!target) return;
+  if (!pos) { $('targetText').textContent = `${target.name}：GPS受信待ち`; return; }
+  const to = L.latLng(target.lat, target.lng), d = pos.ll.distanceTo(to), b = bearing(pos.ll, to);
+  const min = pos.speed > .5 ? `・約${Math.max(1, Math.round(d / pos.speed / 60))}分` : '';
+  $('targetText').textContent = `${target.name}：${fmtDist(d)} ${dirName(b)}（${Math.round(b)}°）${min}`;
+  targetLine = L.polyline([pos.ll, to], { color: '#ff6a13', weight: 3, dashArray: '8 8', interactive: false }).addTo(map);
+}
+$('targetOff').onclick = () => { target = null; showTarget(); };
+function openEdit(p) {
+  editing = p;
+  const isNew = !p.id, where = `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`, deep = p.depth ? `　水深 ${p.depth} m` : '';
+  $('editTitle').textContent = isNew ? 'ポイントを登録' : 'ポイント';
+  $('pName').value = p.name;
+  $('pNote').value = p.note || '';
+  $('pPos').textContent = (isNew ? p.from + '　' : '') + where + deep;
+  $('pGo').hidden = $('pDel').hidden = isNew;
+  $('points').close();
+  $('edit').showModal();
+}
+$('add').onclick = async () => {
+  const live = follow && pos, ll = live ? pos.ll : map.getCenter(), d = await depthAt(ll).catch(() => NaN);
+  openEdit({
+    name: `ポイント${points.length + 1}`, note: '', lat: +ll.lat.toFixed(6), lng: +ll.lng.toFixed(6),
+    depth: d === d ? +d.toFixed(1) : null, t: Date.now(), from: live ? '現在地' : '画面中央の十字の位置'
+  });
+};
+$('editForm').onsubmit = async e => {
+  e.preventDefault();
+  const { from, ...p } = editing;
+  Object.assign(p, { id: p.id || uid(), name: $('pName').value.trim() || 'ポイント', note: $('pNote').value });
+  try { await dbPut('points', p); } catch { return alert('保存できませんでした。端末の空き容量を確認してください。'); }
+  $('edit').close();
+  await loadPoints();
+  toast('ポイントを保存しました');
+};
+$('pGo').onclick = () => { target = editing; $('edit').close(); startGps(); showTarget(); };
+$('pDel').onclick = async () => {
+  if (!confirm(`「${editing.name}」を削除しますか？`)) return;
+  await dbDel('points', editing.id);
+  $('edit').close();
+  loadPoints();
+};
+function item(title, sub, ...btns) {
+  const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
+  d.textContent = title;
+  s.textContent = sub;
+  d.append(s);
+  li.append(d);
+  for (const [t, f, c] of btns) {
+    const b = document.createElement('button');
+    b.textContent = t;
+    b.onclick = f;
+    if (c) b.className = c;
+    li.append(b);
+  }
+  return li;
+}
+const empty = t => Object.assign(document.createElement('li'), { className: 'empty', textContent: t });
+function toggleTrack(t) {
+  if (track && track.id === t.id) return alert('記録中の航跡です');
+  if (shown.has(t.id)) { shown.get(t.id).remove(); shown.delete(t.id); return listPoints(); }
+  const l = L.polyline(segs(t), { color: '#c2185b', weight: 4 }).addTo(map);
+  shown.set(t.id, l);
+  setFollow(false);
+  $('points').close();
+  map.fitBounds(l.getBounds(), { maxZoom: 16 });
+}
+async function removeTrack(t) {
+  if (track && track.id === t.id) return alert('記録を止めてから削除してください');
+  if (!confirm(`航跡「${t.name}」を削除しますか？`)) return;
+  if (shown.has(t.id)) shown.get(t.id).remove();
+  shown.delete(t.id);
+  await dbDel('tracks', t.id);
+  listPoints();
+}
+async function listPoints() {
+  const here = pos ? pos.ll : map.getCenter(), dist = p => here.distanceTo([p.lat, p.lng]);
+  $('pointList').replaceChildren(...[...points].sort((a, b) => dist(a) - dist(b)).map(p =>
+    item(p.name, `${pos ? '現在地' : '画面中央'}から ${fmtDist(dist(p))}${p.depth ? `・水深 ${p.depth} m` : ''}`,
+      ['地図', () => { setFollow(false); $('points').close(); map.setView([p.lat, p.lng], Math.max(15, map.getZoom())); }],
+      ['開く', () => openEdit(p)])));
+  if (!points.length) $('pointList').append(empty('まだありません。地図の「登録」で追加できます。'));
+  const ts = (await dbAll('tracks')).reverse();
+  $('trackList').replaceChildren(...ts.map(t =>
+    item(t.name, fmtDist(trackLen(t)) + (track && track.id === t.id ? '・記録中' : ''),
+      [shown.has(t.id) ? '隠す' : '表示', () => toggleTrack(t)], ['削除', () => removeTrack(t), 'danger'])));
+  if (!ts.length) $('trackList').append(empty('まだありません。地図の「航跡」で記録します。'));
+}
+
+/* ---------- GPX ---------- */
+const esc = s => String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/[<>&"]/g, c => `&#${c.charCodeAt(0)};`);
+function toGpx(ps, ts) {
+  const time = t => t ? `<time>${new Date(t).toISOString()}</time>` : '';
+  const seg = s => `<trkseg>${s.map(q => `<trkpt lat="${q[0]}" lon="${q[1]}">${time(q[2])}</trkpt>`).join('')}</trkseg>`;
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Lake Fishing Map" xmlns="http://www.topografix.com/GPX/1/1">\n'
+    + ps.map(p => `<wpt lat="${p.lat}" lon="${p.lng}">${time(p.t)}<name>${esc(p.name)}</name>${p.note ? `<desc>${esc(p.note)}</desc>` : ''}</wpt>\n`).join('')
+    + ts.map(t => `<trk><name>${esc(t.name)}</name>${t.segs.map(seg).join('')}</trk>\n`).join('') + '</gpx>\n';
+}
+async function fromGpx(text) {
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  const all = (e, n) => [...e.getElementsByTagNameNS('*', n)];
+  if (all(doc, 'parsererror').length || !all(doc, 'gpx').length) throw new Error('GPXファイルとして読めませんでした');
+  const txt = (e, n) => { const c = [...e.children].find(k => k.localName === n); return c ? c.textContent.trim() : ''; };
+  const at = e => { const a = parseFloat(e.getAttribute('lat')), o = parseFloat(e.getAttribute('lon')); return Math.abs(a) <= 90 && Math.abs(o) <= 180 ? [a, o] : null; };
+  const when = e => Date.parse(txt(e, 'time')) || null;
+  const same = t => JSON.stringify(segs(t)), known = new Set((await dbAll('tracks')).map(same));
+  let np = 0, nt = 0;
+  for (const w of all(doc, 'wpt')) {
+    const a = at(w), name = txt(w, 'name').slice(0, 60) || 'ポイント';
+    if (!a || points.some(p => p.name === name && p.lat === a[0] && p.lng === a[1])) continue;
+    const d = await depthAt(L.latLng(a)).catch(() => NaN);
+    await dbPut('points', { id: uid(), name, note: txt(w, 'desc') || txt(w, 'cmt'), lat: a[0], lng: a[1], depth: d === d ? +d.toFixed(1) : null, t: when(w) });
+    np++;
+  }
+  for (const t of all(doc, 'trk')) {
+    const s = all(t, 'trkseg').map(g => all(g, 'trkpt').map(q => { const a = at(q); return a && [...a, when(q)]; }).filter(Boolean)).filter(g => g.length);
+    if (!s.length || known.has(same({ segs: s }))) continue;
+    await dbPut('tracks', { id: uid(), name: txt(t, 'name').slice(0, 60) || '読み込んだ航跡', segs: s });
+    nt++;
+  }
+  return [np, nt];
+}
+$('gpxOut').onclick = async () => {
+  const ts = await dbAll('tracks');
+  if (!points.length && !ts.length) return alert('書き出すポイントや航跡がありません');
+  const day = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const f = new File([toGpx(points, ts)], `lakemap-${day}.gpx`, { type: 'application/gpx+xml' });
+  if (matchMedia('(pointer:coarse)').matches && navigator.canShare && navigator.canShare({ files: [f] })) {
+    try { return await navigator.share({ files: [f] }); } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(f);
+  a.download = f.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+};
+$('gpxIn').onclick = () => $('gpxFile').click();
+$('gpxFile').onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  try {
+    const [p, t] = await fromGpx(await f.text());
+    await loadPoints();
+    await listPoints();
+    alert(`ポイント${p}件、航跡${t}件を読み込みました`);
+  } catch (err) { alert(err.message); }
+  e.target.value = '';
+};
+
+/* ---------- 地図の保存 ---------- */
+let job = null, areas = [];
+const ZMIN = 8, LIMIT = 20000;
+function tileRange(b, z) {
+  const at = (lat, lng) => { const p = L.CRS.EPSG3857.latLngToPoint(L.latLng(lat, lng), z); return [Math.floor(p.x / 256), Math.floor(p.y / 256)]; };
+  return [...at(b.n, b.w), ...at(b.s, b.e)];
+}
+function tilesIn(b, z) {
+  const [x0, y0, x1, y1] = tileRange(b, z), out = [];
+  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) out.push([x, y]);
+  return out;
+}
+function upperCount(b, zmax, photo) {
+  let n = 0;
+  for (let z = ZMIN; z <= zmax; z++) { const [x0, y0, x1, y1] = tileRange(b, z); n += (x1 - x0 + 1) * (y1 - y0 + 1) * (photo ? 3 : 2); }
+  return n;
+}
+const viewBox = () => { const b = map.getBounds(); return { n: b.getNorth(), s: b.getSouth(), w: b.getWest(), e: b.getEast() }; };
+function estimate() {
+  const n = upperCount(viewBox(), +$('zmax').value, $('withPhoto').checked), over = n > LIMIT;
+  $('estimate').textContent = over ? '範囲が広すぎます。地図を拡大するか、「粗め」を選んでください。'
+    : `最大 約${n.toLocaleString()}枚。細かい地図は湖の周辺だけを保存するので、実際はこれより少なくなります。`;
+  $('dl').disabled = over || !!job;
+}
+// 湖沼図のある場所を粗い縮尺から順にたどり、細かい縮尺は湖の周辺だけを取得する
+async function runSave(area) {
+  if (job) return;
+  const my = job = { stop: false }, urls = new Set();
+  let done = 0, bytes = 0, failed = 0, fatal = null, wl = null, has = null;
+  $('dl').disabled = true;
+  $('dlStop').hidden = $('bar').hidden = false;
+  $('bar').value = 0;
+  $('dlMsg').textContent = '保存を始めました。画面を点けたままお待ちください。';
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  try { wl = await navigator.wakeLock.request('screen'); } catch { /* 未対応でも続ける */ }
+  const one = async url => { // 戻り値: タイルの中身があるか
+    urls.add(url);
+    let h = await store('tiles', 'readonly', s => s.get(url));
+    for (let i = 0; !h; i++) {
+      try {
+        h = { b: await fetchTile(url) };
+      } catch {
+        if (i === 2 || my.stop) { failed++; return false; }
+        await new Promise(r => setTimeout(r, 800 * (i + 1)));
+        continue;
+      }
+      try { await store('tiles', 'readwrite', s => s.put(h, url)); } catch { fatal = '端末の空き容量が足りません'; my.stop = true; failed++; return false; }
+    }
+    if (h.b) bytes += h.b.byteLength;
+    if (++done % 10 === 0) $('dlMsg').textContent = `保存中… ${done.toLocaleString()}枚（${(bytes / 1e6).toFixed(1)} MB）`;
+    return !!h.b;
+  };
+  const pool = async (list, fn) => { // 配信元に負荷をかけないよう同時4件まで
+    let i = 0;
+    await Promise.all(Array.from({ length: 4 }, async () => { while (i < list.length && !my.stop) await fn(list[i++]); }));
+  };
+  try {
+    for (let z = ZMIN; z <= area.zmax && !my.stop; z++) {
+      const all = tilesIn(area.b, z), next = new Set(), inLake = t => next.has(t.join('/'));
+      if (z >= 11) {
+        await pool(all.filter(t => !has || has.has((t[0] >> 1) + '/' + (t[1] >> 1))), async t => { if (await one(tileUrl(area.kind, z, ...t))) next.add(t.join('/')); });
+        has = next;
+      }
+      await pool(z <= 14 ? all : all.filter(inLake), async t => { for (const l of area.photo ? ['std', 'seamlessphoto'] : ['std']) await one(tileUrl(l, z, ...t)); });
+      if (z === 14 && area.kind === 'lakedata') await pool(all.filter(inLake), t => one(tileUrl('lakedepth', 14, ...t)));
+      $('bar').value = (z - ZMIN + 1) / (area.zmax - ZMIN + 1);
+    }
+  } catch { fatal = fatal || '保存中に問題が起きました'; }
+  const complete = !my.stop && !failed && !fatal;
+  try { await dbPut('areas', { ...area, urls: [...urls], bytes, complete, t: Date.now() }); } catch { fatal = '端末の空き容量が足りません'; }
+  if (wl) wl.release().catch(() => {});
+  job = null;
+  $('dlStop').hidden = $('bar').hidden = true;
+  $('dlMsg').textContent = complete && !fatal ? `保存しました（${(bytes / 1e6).toFixed(1)} MB）。機内モードで開けるか確かめてください。`
+    : `${fatal || (my.stop ? '中止しました' : `${failed}枚を取得できませんでした`)}。下の「続きを保存」で再開できます。`;
+  await loadAreas();
+  estimate();
+}
+async function removeArea(a) {
+  if (job) return alert('保存が終わってから削除してください');
+  if (!confirm(`保存した地図「${a.name}」を削除しますか？`)) return;
+  const keep = new Set(areas.filter(o => o.id !== a.id).flatMap(o => o.urls));
+  await store('tiles', 'readwrite', s => { for (const u of a.urls) if (!keep.has(u)) s.delete(u); });
+  await dbDel('areas', a.id);
+  loadAreas();
+}
+async function loadAreas() {
+  areas = await dbAll('areas');
+  $('areaList').replaceChildren(...areas.map(a =>
+    item(a.name, `${(a.bytes / 1e6).toFixed(1)} MB・${a.complete ? '保存完了' : '途中まで'}${a.photo ? '・写真あり' : ''}`,
+      a.complete ? ['地図', () => { setFollow(false); $('offline').close(); map.fitBounds([[a.b.s, a.b.w], [a.b.n, a.b.e]]); }] : ['続きを保存', () => runSave(a)],
+      ['削除', () => removeArea(a), 'danger'])));
+  if (!areas.length) $('areaList').append(empty('まだありません。'));
+  savedPill();
+  if (navigator.storage && navigator.storage.estimate) {
+    navigator.storage.estimate().then(e => { $('usage').textContent = `このアプリの使用容量: 約${(e.usage / 1e6).toFixed(0)} MB`; }).catch(() => {});
+  }
+}
+function savedPill() {
+  const c = map.getCenter(), ok = areas.some(a => a.complete && c.lat < a.b.n && c.lat > a.b.s && c.lng > a.b.w && c.lng < a.b.e);
+  $('saved').textContent = ok ? '保存済み' : '未保存';
+  $('saved').classList.toggle('ok', ok);
+}
+$('dl').onclick = () => {
+  const sel = LAKES[$('lake').value] || nearestLake(map.getCenter());
+  runSave({ id: uid(), name: sel[0], kind, b: viewBox(), zmax: +$('zmax').value, photo: $('withPhoto').checked });
+};
+$('dlStop').onclick = () => { if (job) job.stop = true; };
+$('zmax').onchange = $('withPhoto').onchange = estimate;
+
+/* ---------- 画面 ---------- */
+function openSheet(id) {
+  if (id === 'points') listPoints();
+  if (id === 'offline') { estimate(); loadAreas(); }
+  $(id).showModal();
+}
+document.querySelectorAll('[data-sheet]').forEach(b => { b.onclick = () => openSheet(b.dataset.sheet); });
+$('saved').onclick = () => openSheet('offline');
+document.querySelectorAll('dialog').forEach(d => {
+  const h = document.createElement('div'), b = document.createElement('button');
+  h.className = 'head';
+  b.textContent = '閉じる';
+  b.type = 'button';
+  b.onclick = () => d.close();
+  h.append(d.querySelector('h2'), b);
+  d.prepend(h);
+  d.addEventListener('click', e => { // 枠の外を押したら閉じる
+    if (e.target !== d) return;
+    const r = d.getBoundingClientRect();
+    if (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right) d.close();
+  });
+});
+const saveOpt = () => pref('opt', opt);
+document.querySelectorAll('[name=base]').forEach(r => {
+  r.checked = r.value === opt.base;
+  r.onchange = () => { opt.base = r.value; saveOpt(); setBase(); };
+});
+$('lakeOpacity').value = opt.lakeOpacity;
+$('lakeOpacity').oninput = e => { opt.lakeOpacity = +e.target.value; lakeLayer.setOpacity(opt.lakeOpacity); saveOpt(); };
+$('bandOn').checked = opt.bandOn;
+$('bandOn').onchange = e => { opt.bandOn = e.target.checked; saveOpt(); setBand(); };
+for (const k of ['bandMin', 'bandMax']) {
+  $(k).value = opt[k];
+  $(k).onchange = e => {
+    const v = parseFloat(e.target.value);
+    if (v >= 0) { opt[k] = v; saveOpt(); setBand(); } else e.target.value = opt[k];
+  };
+}
+
+map.on('moveend', () => {
+  const c = map.getCenter();
+  pref('view', { lat: c.lat, lng: c.lng, z: map.getZoom() });
+  setLake();
+  savedPill();
+  if (!follow) showDepth();
+});
+addEventListener('online', () => { baseLayer.redraw(); lakeLayer.redraw(); if (bandLayer) bandLayer.redraw(); showDepth(); });
+new ResizeObserver(() => map.invalidateSize()).observe($('map'));
+setBase();
+setLake();
+setBand();
+showDepth();
+savedPill();
+loadPoints().catch(() => toast('端末内の保存領域を開けません。プライベートブラウズでは使えないことがあります。'));
+loadAreas().catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

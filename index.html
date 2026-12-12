@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b2f3a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="湖釣りマップ">
+<title>湖釣りマップ</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <select id="lake" aria-label="湖を選ぶ"></select>
+  <button id="saved" class="pill"></button>
+</header>
+<main>
+  <div id="map"></div>
+  <div id="cross" aria-hidden="true"></div>
+  <div class="side">
+    <button id="zin" aria-label="拡大">＋</button>
+    <button id="zout" aria-label="縮小">−</button>
+    <button id="gps" aria-pressed="false">現在地</button>
+    <button id="add">登録</button>
+    <button id="rec" aria-pressed="false">航跡</button>
+  </div>
+  <div id="target" hidden><span id="targetText"></span><button id="targetOff" aria-label="目的地を解除">解除</button></div>
+  <div id="toast" role="status"></div>
+</main>
+<footer>
+  <div class="gauges">
+    <div class="depth"><small id="depthLabel">中心の水深</small><b id="depth">--</b></div>
+    <div><small>速度 km/h</small><b id="speed">--</b></div>
+    <div><small>進行方向</small><b id="course">--</b></div>
+    <div><small>GPS誤差</small><b id="acc">--</b></div>
+  </div>
+  <nav>
+    <button data-sheet="layers">表示</button>
+    <button data-sheet="points">ポイント</button>
+    <button data-sheet="offline">地図を保存</button>
+    <button data-sheet="help">使い方</button>
+  </nav>
+</footer>
+
+<dialog id="layers">
+  <h2>表示</h2>
+  <fieldset><legend>背景の地図</legend>
+    <label><input type="radio" name="base" value="std"> 地形図</label>
+    <label><input type="radio" name="base" value="seamlessphoto"> 航空写真</label>
+  </fieldset>
+  <label class="row">湖沼図の濃さ <input id="lakeOpacity" type="range" min="0" max="1" step="0.05"></label>
+  <fieldset><legend>狙う水深を色で表示</legend>
+    <label><input id="bandOn" type="checkbox"> 色をつける</label>
+    <div class="range"><input id="bandMin" type="number" inputmode="decimal" min="0" step="0.5" aria-label="浅い側"> m から
+    <input id="bandMax" type="number" inputmode="decimal" min="0" step="0.5" aria-label="深い側"> m</div>
+    <p class="note" id="bandNote"></p>
+  </fieldset>
+</dialog>
+
+<dialog id="points">
+  <h2>ポイント</h2>
+  <ul id="pointList" class="list"></ul>
+  <h3>航跡</h3>
+  <ul id="trackList" class="list"></ul>
+  <div class="actions"><button id="gpxOut">GPXに書き出す</button><button id="gpxIn">GPXを読み込む</button></div>
+  <input id="gpxFile" type="file" hidden>
+</dialog>
+
+<dialog id="edit">
+  <h2 id="editTitle">ポイントを登録</h2>
+  <form id="editForm">
+    <label class="stack">名前 <input id="pName" maxlength="60" autocomplete="off"></label>
+    <label class="stack">メモ <textarea id="pNote" rows="3" maxlength="1000"></textarea></label>
+    <p class="note" id="pPos"></p>
+    <div class="actions"><button class="primary" type="submit">保存</button><button type="button" id="pGo">ここへ向かう</button><button type="button" id="pDel" class="danger">削除</button></div>
+  </form>
+</dialog>
+
+<dialog id="offline">
+  <h2>地図を保存</h2>
+  <p>今、画面に見えている範囲を保存します。湖全体が入るように地図を合わせてください。</p>
+  <label class="stack">細かさ <select id="zmax"><option value="16">標準（おすすめ）</option><option value="17">詳細（容量は数倍）</option><option value="15">粗め（大きな湖向け）</option></select></label>
+  <label><input id="withPhoto" type="checkbox"> 航空写真も保存する</label>
+  <p class="note" id="estimate"></p>
+  <div class="actions"><button id="dl" class="primary">この範囲を保存</button><button id="dlStop" hidden>中止</button></div>
+  <progress id="bar" max="1" value="0" hidden></progress>
+  <p id="dlMsg" role="status"></p>
+  <h3>保存済み</h3>
+  <ul id="areaList" class="list"></ul>
+  <p class="note" id="usage"></p>
+</dialog>
+
+<dialog id="help">
+  <h2>使い方</h2>
+  <ol>
+    <li>Safariの共有ボタンから「ホーム画面に追加」を選び、そのアイコンから開きます。</li>
+    <li>電波のある場所で湖を選び、「地図を保存」を押します。</li>
+    <li>出発前に機内モードで開き、地図が出ることを確かめます。</li>
+    <li>船上で「現在地」を押し、位置情報を許可します。</li>
+  </ol>
+  <p>保存した地図とポイントは、ホーム画面のアイコンから開いたものとSafariとで別々です。必ずアイコンから開いて保存してください。</p>
+  <p>航跡は、画面が点いていてこのアプリを表示している間だけ記録します。画面は自動で消えないようにしますが、電池を多く使います。</p>
+  <p>大切なポイントは「GPXに書き出す」で控えを残してください。</p>
+  <p><strong>航行の安全確認には使えません。</strong>水深は測量当時の基準水面からの深さで、今の水位や湖底とは異なることがあります。浅瀬や障害物は目視と魚探で確認してください。</p>
+  <p class="note">出典: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 地理院タイル</a>（標準地図、全国最新写真、湖沼図、湖沼データ、湖水深タイル）。水深の色分けは湖水深タイルを加工して作成。</p>
+</dialog>
+
+<script src="vendor/leaflet.js"></script>
+<script src="lakes.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
