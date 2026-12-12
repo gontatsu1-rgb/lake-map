@@ -155,9 +155,14 @@ function inCov(z, x, y) { // 調査は3枚おきなので、隣の区画まで�
   return false;
 }
 async function ccmExists(c) {
-  const up = Math.max(0, c.z - CCM_MAX), z = c.z - up, x = c.x >> up, y = c.y >> up;
-  if (!inCov(z, x, y)) return false;
-  for (const l of ['ccm2', 'ccm1']) if (await getTile(tileUrl(l, z, x, y)).catch(() => null)) return true;
+  if (!inCov(c.z, c.x, c.y)) return false;
+  for (const l of ['ccm2', 'ccm1']) {
+    for (let up = Math.max(0, c.z - CCM_MAX); c.z - up >= CCM_MIN; up++) { // 圏外では保存済みの粗い縮尺で判定する
+      const b = await getTile(tileUrl(l, c.z - up, c.x >> up, c.y >> up)).catch(() => undefined);
+      if (b) return true;
+      if (b === null) break;
+    }
+  }
   return false;
 }
 const CcmLayer = L.GridLayer.extend({

@@ -525,7 +525,7 @@ $('gpxFile').onchange = async e => {
 
 /* ---------- 地図の保存 ---------- */
 let job = null, areas = [], shellOk = false; // shellOk: アプリ本体も端末に保存され、圏外で起動できる
-const ZMIN = 8, LIMIT = 20000, FULL = 4000; // FULL枚以下の範囲なら、水辺以外の細かい地図も保存する
+const ZMIN = 8, LIMIT = 12000, FULL = 4000, CCM_LIMIT = 2000; // FULL枚以下の範囲なら、水辺以外の細かい地図も保存する
 function tileRange(b, z) {
   const at = (lat, lng) => { const p = L.CRS.EPSG3857.latLngToPoint(L.latLng(lat, lng), z); return [Math.floor(p.x / 256), Math.floor(p.y / 256)]; };
   return [...at(b.n, b.w), ...at(b.s, b.e)];
@@ -540,11 +540,31 @@ function upperCount(b, zmax, photo) {
   for (let z = ZMIN; z <= zmax; z++) { const [x0, y0, x1, y1] = tileRange(b, z); n += (x1 - x0 + 1) * (y1 - y0 + 1) * (photo ? 2 : 1); }
   return n;
 }
+// 詳しい沿岸図は1枚が重いので、枚数が収まる縮尺までにする（足りない分は拡大表示で補う）
+function ccmPlan(b, zmax) {
+  let n = 0, z = CCM_MIN - 1;
+  for (let k = CCM_MIN; k <= Math.min(CCM_MAX, zmax); k++) {
+    const m = n + tilesIn(b, k).filter(t => inCov(k, ...t)).length;
+    if (m > CCM_LIMIT && k > CCM_MIN) break;
+    n = m; z = k;
+  }
+  return { n, z };
+}
+const LAKE_AREA = { 12: 670, 13: 100, 14: 15, 15: 6, 16: 2 }; // 湖の面積の目安(km2)
+// 保存の計画。full: 範囲全体を細かい縮尺まで保存 / false: 細かい縮尺は湖の周辺だけ
+function savePlan(b, zmax, photo) {
+  const all = upperCount(b, zmax, photo), full = all <= FULL;
+  if (upperCount(b, 14, photo) > LIMIT) return { over: true };
+  const lakeKm = LAKES.reduce((a, l) => a + (l[2] < b.n && l[2] > b.s && l[3] < b.e && l[3] > b.w ? LAKE_AREA[l[4]] : 0), 0);
+  const lake = lakeKm * 8 * 4 ** (zmax - 16), ccm = ccmPlan(b, zmax); // 縮尺16のタイルは約0.25km2。粗い縮尺と岸の端数を含めて約8枚/km2
+  const n = Math.round((full ? all : upperCount(b, 14, photo) + lake * (photo ? 2 : 1)) + lake + ccm.n);
+  return { full, ccmZ: ccm.z, n, mb: Math.max(1, Math.round((n - ccm.n) * .03 + ccm.n * .1)), over: n > LIMIT };
+}
 const viewBox = () => { const b = map.getBounds(); return { n: b.getNorth(), s: b.getSouth(), w: b.getWest(), e: b.getEast() }; };
 function estimate() {
-  const n = upperCount(viewBox(), +$('zmax').value, $('withPhoto').checked), over = n > LIMIT;
+  const p = savePlan(viewBox(), +$('zmax').value, $('withPhoto').checked), over = p.over;
   $('estimate').textContent = over ? '範囲が広すぎます。地図を拡大するか、「粗め」を選んでください。'
-    : `最大 約${n.toLocaleString()}枚。${n > FULL ? '範囲が広いため、細かい地図は湖と詳しい沿岸図のある所だけを保存します。' : ''}`;
+    : `目安: 約${p.n.toLocaleString()}枚、${p.mb} MB。${p.full ? '' : '範囲が広いため、陸や海の地図は少し粗く保存します。港や釣り場の周りは、拡大してもう一度保存すると細かくなります。'}`;
   $('dl').disabled = over || !!job;
 }
 // 湖沼図のある場所を粗い縮尺から順にたどり、細かい縮尺は湖の周辺だけを取得する
@@ -579,7 +599,7 @@ async function runSave(area) {
     let i = 0;
     await Promise.all(Array.from({ length: 4 }, async () => { while (i < list.length && !my.stop) await fn(list[i++]); }));
   };
-  const full = upperCount(area.b, area.zmax, area.photo) <= FULL;
+  const { full, ccmZ } = savePlan(area.b, area.zmax, area.photo);
   try {
     await pool(tilesIn(area.b, SEA_Z), t => one(seaUrl(...t)));
     for (let z = ZMIN; z <= area.zmax && !my.stop; z++) {
@@ -589,7 +609,7 @@ async function runSave(area) {
         has = next;
       }
       await pool(z <= 14 || full ? all : all.filter(inLake), async t => { for (const l of area.photo ? ['std', 'seamlessphoto'] : ['std']) await one(tileUrl(l, z, ...t)); });
-      if (z >= CCM_MIN && z <= CCM_MAX) await pool(all.filter(t => inCov(z, ...t)), async t => { for (const l of ['ccm2', 'ccm1']) await one(tileUrl(l, z, ...t)); });
+      if (z >= CCM_MIN && z <= ccmZ) await pool(all.filter(t => inCov(z, ...t)), async t => { for (const l of ['ccm2', 'ccm1']) await one(tileUrl(l, z, ...t)); });
       if (z === 14 && area.kind === 'lakedata') await pool(all.filter(inLake), t => one(tileUrl('lakedepth', 14, ...t)));
       $('bar').value = (z - ZMIN + 1) / (area.zmax - ZMIN + 1);
     }
