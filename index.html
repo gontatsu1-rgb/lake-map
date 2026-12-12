@@ -52,6 +52,13 @@
     <label><input type="radio" name="base" value="std"> 地形図</label>
     <label><input type="radio" name="base" value="seamlessphoto"> 航空写真</label>
   </fieldset>
+  <fieldset><legend>昔の空中写真を重ねる</legend>
+    <label><input type="radio" name="old" value=""> なし</label>
+    <label><input type="radio" name="old" value="ort_old10"> 1960年代（1961〜69年）</label>
+    <label><input type="radio" name="old" value="gazo1"> 1970年代（1974〜78年）</label>
+    <label class="row">昔の写真の濃さ <input id="oldOpacity" type="range" min="0" max="1" step="0.05"></label>
+    <p class="note">津久井湖は1960年代、亀山湖は両方で、湖に沈む前の川筋や道が見えます。写真のない地域もあります。今の湖底は、土砂がたまるなどして変わっていることがあります。</p>
+  </fieldset>
   <fieldset><legend>海の図</legend>
     <label><input id="seaOn" type="checkbox"> 等深線（全国。東京湾・相模湾は詳細）</label>
     <label><input id="ccmOn" type="checkbox"> 詳しい沿岸図（一部の海岸）</label>
@@ -130,6 +137,7 @@
   <p>今、画面に見えている範囲を保存します。湖全体や、行く海域が入るように地図を合わせてください。</p>
   <label class="stack">細かさ <select id="zmax"><option value="16">標準（おすすめ）</option><option value="17">詳細（容量は数倍）</option><option value="15">粗め（大きな湖向け）</option></select></label>
   <label><input id="withPhoto" type="checkbox"> 航空写真も保存する</label>
+  <label><input id="withOld" type="checkbox"> 昔の空中写真も保存する</label>
   <p class="note" id="estimate"></p>
   <div class="actions"><button id="dl" class="primary">この範囲を保存</button><button id="dlStop" hidden>中止</button></div>
   <progress id="bar" max="1" value="0" hidden></progress>
@@ -154,7 +162,7 @@
   <p>大切なポイントは「GPXに書き出す」で控えを残してください。</p>
   <p><strong>航行の安全確認には使えません。</strong>水深は測量当時の基準水面からの深さで、今の水位や湖底とは異なることがあります。浅瀬や障害物は目視と魚探で確認してください。</p>
   <p><strong>海の水深はさらに大まかです。</strong>「約」の付いた水深と等深線は、東京湾・相模湾では津波計算用の地形データ（岸沿い10m、沖は30〜270m間隔）、ほかの海では約450m間隔のデータから作っています。沈船や小さな根は載っていないことがあります。水深の基準は平均海面で、干潮時は表示より1m以上浅くなることがあります。航海には海上保安庁の海図を使ってください。</p>
-  <p class="note">出典: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 地理院タイル</a>（標準地図、全国最新写真、湖沼図、湖沼データ、湖水深タイル、沿岸海域土地条件図）。海の広域等深線と水深: <a href="https://www.gebco.net/" target="_blank" rel="noopener">GEBCO</a> Compilation Group (2026) GEBCO 2026 Grid (doi:10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa)。東京湾・相模湾の等深線と水深: 「内閣府 首都直下地震モデル・被害想定手法検討会」の地形データ。水深の色分けと等深線は、湖水深タイル、GEBCO、内閣府のデータを加工して作成したもので、各機関が作成したものではありません。</p>
+  <p class="note">出典: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 地理院タイル</a>（標準地図、全国最新写真、空中写真1961年〜1969年、国土画像情報1974年〜1978年、湖沼図、湖沼データ、湖水深タイル、沿岸海域土地条件図）。海の広域等深線と水深: <a href="https://www.gebco.net/" target="_blank" rel="noopener">GEBCO</a> Compilation Group (2026) GEBCO 2026 Grid (doi:10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa)。東京湾・相模湾の等深線と水深: 「内閣府 首都直下地震モデル・被害想定手法検討会」の地形データ。水深の色分けと等深線は、湖水深タイル、GEBCO、内閣府のデータを加工して作成したもので、各機関が作成したものではありません。</p>
 </dialog>
 
 <script src="vendor/leaflet.js"></script>
