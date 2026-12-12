@@ -481,7 +481,7 @@ $('gpxFile').onchange = async e => {
 };
 
 /* ---------- 地図の保存 ---------- */
-let job = null, areas = [];
+let job = null, areas = [], shellOk = false; // shellOk: アプリ本体も端末に保存され、圏外で起動できる
 const ZMIN = 8, LIMIT = 20000;
 function tileRange(b, z) {
   const at = (lat, lng) => { const p = L.CRS.EPSG3857.latLngToPoint(L.latLng(lat, lng), z); return [Math.floor(p.x / 256), Math.floor(p.y / 256)]; };
@@ -580,8 +580,9 @@ async function loadAreas() {
 }
 function savedPill() {
   const c = map.getCenter(), ok = areas.some(a => a.complete && c.lat < a.b.n && c.lat > a.b.s && c.lng > a.b.w && c.lng < a.b.e);
-  $('saved').textContent = ok ? '保存済み' : '未保存';
-  $('saved').classList.toggle('ok', ok);
+  $('saved').textContent = !ok ? '未保存' : shellOk ? '保存済み' : '要再読込';
+  $('saved').classList.toggle('ok', ok && shellOk);
+  $('shellWarn').hidden = shellOk;
 }
 $('dl').onclick = () => {
   const sel = LAKES[$('lake').value] || nearestLake(map.getCenter());
@@ -645,4 +646,7 @@ showDepth();
 savedPill();
 loadPoints().catch(() => toast('端末内の保存領域を開けません。プライベートブラウズでは使えないことがあります。'));
 loadAreas().catch(() => {});
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.ready.then(() => { shellOk = true; savedPill(); });
+}
