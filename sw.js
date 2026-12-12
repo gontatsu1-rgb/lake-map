@@ -1,6 +1,6 @@
 // アプリ本体だけを保存する。地図タイルは app.js が IndexedDB に保存する。
 // ファイルを更新したら VERSION を上げること。
-const VERSION = 'shell-v7';
+const VERSION = 'shell-v8';
 const FILES = ['./', './index.html', './style.css', './app.js', './lakes.js', './cov.js', './fine.js', './sea.js', './config.js', './sync.js', './vendor/qrcode.js', './manifest.webmanifest',
   './icon-180.png', './icon-192.png', './icon-512.png', './vendor/leaflet.js', './vendor/leaflet.css'];
 self.addEventListener('install', e => e.waitUntil(

@@ -684,7 +684,7 @@ $('zmax').onchange = $('withPhoto').onchange = $('withOld').onchange = estimate;
 
 /* ---------- 画面 ---------- */
 function openSheet(id) {
-  if (id === 'points') listPoints();
+  if (id === 'points') { listPoints(); runSync(); }
   if (id === 'offline') {
     if (!job) $('withOld').checked = !!opt.old || DAMS.some(d => d[7] && d === LAKES[$('lake').value]);
     estimate();

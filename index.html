@@ -98,7 +98,9 @@
   <h2>ポイントの共有</h2>
   <p id="shareMsg" class="msg" role="status"></p>
   <div id="shareOn" hidden>
-    <p><strong id="shareWho"></strong><br><span id="shareState"></span></p>
+    <p><strong id="shareWho"></strong><br><span id="shareState" class="msg"></span></p>
+    <p class="note">2台の件数が同じなら、正しく共有できています。</p>
+    <div class="actions"><button id="includeRest" class="net primary" hidden></button></div>
     <div id="codeBox">
       <p id="codeText" class="code"></p>
       <div class="actions"><button id="codeCopy">コードをコピー</button><button id="codeSend">送る</button></div>
@@ -107,22 +109,23 @@
     </div>
     <div class="actions"><button id="syncNow" class="net">今すぐ同期</button><button id="disconnect" class="net danger"></button></div>
   </div>
-  <fieldset id="loginBox"><legend>アカウントで共有</legend>
-    <p class="note">自分の端末どうしで使うのに向いています。各端末で同じアカウントにログインします。</p>
+  <fieldset id="loginBox"><legend>自分の端末どうしで共有</legend>
+    <p>どの端末でも、<strong>同じメールアドレスとパスワード</strong>を入れて「共有を始める」を押すだけです。端末にあるポイントは自動で入ります。</p>
     <form id="loginForm">
       <label class="stack">メールアドレス <input id="sMail" type="email" autocomplete="username" autocapitalize="off" spellcheck="false"></label>
-      <label class="stack">パスワード（8文字以上） <input id="sPass" type="password" autocomplete="current-password"></label>
-      <div class="actions"><button class="primary net" type="submit">ログイン</button><button type="button" id="signUp" class="net">新しく登録</button><button type="button" id="forgot" class="net">パスワードを忘れた</button></div>
+      <label class="stack">パスワード（自分で決める・8文字以上） <input id="sPass" type="password" autocomplete="current-password"></label>
+      <label><input id="showPass" type="checkbox"> パスワードを表示</label>
+      <div class="actions"><button id="loginGo" class="primary net" type="submit">共有を始める</button><button type="button" id="forgot" class="net">パスワードを忘れた</button></div>
     </form>
   </fieldset>
-  <fieldset id="shareOff"><legend>ログインせずに共有</legend>
-    <p class="note">共有コードを使います。仲間と同じポイントを使うのにも向いています。</p>
+  <details id="shareOff"><summary>仲間と共有する（共有コード）</summary>
+    <p class="note">1人が「新しいコードを作る」を押し、ほかの人はそのコードで参加します。コードを作るのは1台だけです。</p>
     <div class="actions"><button id="codeNew" class="net">新しいコードを作る</button></div>
     <form id="codeForm">
       <label class="stack">受け取ったコード <input id="codeIn" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX"></label>
       <div class="actions"><button class="net" type="submit">このコードで参加</button><button type="button" id="codeInCopy" hidden>コードをコピー</button></div>
     </form>
-  </fieldset>
+  </details>
   <p class="note">共有するのはポイントの名前・メモ・位置・水深です。Google（Firebase）のサーバーに保存されます。航跡と保存した地図は共有しません。</p>
 </dialog>
 

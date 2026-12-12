@@ -77,10 +77,12 @@ async function dropPoint(p) {
   syncSoon();
 }
 // サーバーの1件を端末に反映する。新しいほうを残す
+let arrived = 0;
 const merge = (r, sp) => changePoint(r.id, o => {
   if (o && o.sp === sp && o.u === r.u) return undefined;
   if (o && (o.sp === sp ? o.dirty : !r.del) && (o.m || 0) > r.m) return { ...o, sp, u: r.u, dirty: true };
   if (r.del) return o && o.sp === sp ? null : undefined;
+  if (!o) arrived++;
   const { s, del, ...p } = r;
   return { ...p, sp };
 });
@@ -131,7 +133,8 @@ const EXPIRED = e => /TOKEN_EXPIRED|USER_DISABLED|USER_NOT_FOUND|INVALID_REFRESH
 function runSync() {
   if (!sync || sync.expired) return Promise.resolve();
   if (syncing) { syncAgain = true; return syncing; }
-  const s = sync;
+  const s = sync, first = !s.cursor;
+  arrived = 0;
   syncing = (async () => {
     try {
       await pull(s, !s.cursor);
@@ -144,12 +147,13 @@ function runSync() {
       syncErr = '';
       s.last = Date.now();
       saveSync();
+      if (arrived && !first) toast(`他の端末からポイントが${arrived}件届きました`);
     } catch (e) {
       if (sync !== s) return;
       if (s.kind === 'user' && e.status === 401) idToken = null;
       if (EXPIRED(e)) { s.expired = true; saveSync(); }
       syncErr = e.code === 'OFFLINE' ? '圏外です。電波が戻ると同期します。' : s.expired ? 'ログインの期限が切れました。ログインし直してください。'
-        : /RESOURCE_EXHAUSTED|QUOTA/i.test(e.code) || e.status === 429 ? '今日の無料枠を使い切りました。明日以降に同期します。' : '同期できませんでした。少し待ってから「今すぐ同期」を押してください。';
+        : /RESOURCE_EXHAUSTED|QUOTA/i.test(e.code) || e.status === 429 ? '今日の無料枠を使い切りました。明日以降に同期します。' : `同期できませんでした（${String(e.code || e.message).slice(0, 60)}）。「今すぐ同期」を押してください。`;
       if (e.code !== 'OFFLINE') console.warn('sync', e.status, e.code || e);
     }
   })().finally(async () => {
@@ -189,20 +193,19 @@ function readCode(t) { // コードでも、共有リンクでも受け付ける
 const joinUrl = c => new URL('./', location.href).href.split('#')[0] + '#join=' + c;
 const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 
-// 同期先を切り替える。この端末にあるポイントを入れるかは必ず確認する
+// 同期先を切り替える。共有コードでは、この端末にあるポイントを入れるか必ず確認する
 async function connect(next) {
   const all = await dbAll('points'), local = all.filter(p => !p.del && p.sp !== next.sp);
-  let include = false;
-  if (local.length) {
-    const r = await ask('この端末のポイント', next.kind === 'code'
-      ? `この端末にだけあるポイントが${local.length}件あります。共有に入れると、同じコードを使う人全員に見えます。`
-      : `この端末にだけあるポイントが${local.length}件あります。アカウント（${next.email}）に入れますか？`,
+  let include = next.kind === 'user'; // 自分のアカウントには、確認なしで全部入れる
+  if (local.length && !include) {
+    const r = await ask('この端末のポイント',
+      `この端末にだけあるポイントが${local.length}件あります。共有に入れると、同じコードを使う人全員に見えます。`,
       [['共有に入れる', 'yes', 'primary'], ['入れない（この端末だけに残す）', 'no'], ['やめる', null]]);
     if (!r) return false;
     include = r === 'yes';
   }
   sync = next;
-  if (include) for (const p of local) await changePoint(p.id, o => o && { ...o, sp: next.sp, u: undefined, dirty: true, m: o.m || o.t || 1 });
+  if (include) await includeAll(local, next.sp);
   saveSync();
   syncErr = '';
   showSync();
@@ -247,34 +250,53 @@ async function shareTask(fn) { // 二度押しを防ぐ
   document.querySelectorAll('#share button.net').forEach(b => { b.disabled = false; });
   showSync();
 }
-const signIn = isNew => shareTask(async () => {
-  const email = $('sMail').value.trim(), password = $('sPass').value;
+// ログインと新規登録を1つのボタンで行う。初めてのアドレスなら、打ち間違いでないか確かめてから作る
+const signIn = () => shareTask(async () => {
+  const email = $('sMail').value.trim(), password = $('sPass').value, body = { email, password, returnSecureToken: true };
   if (!email || !password) return 'メールアドレスとパスワードを入れてください。';
-  if (isNew && password.length < 8) return 'パスワードは8文字以上にしてください。';
-  const j = await authApi(isNew ? 'signUp' : 'signInWithPassword', { email, password, returnSecureToken: true }), sp = 'users/' + j.localId;
-  const same = sync && sync.sp === sp ? sync : null;
+  if (password.length < 8) return 'パスワードは8文字以上にしてください。';
+  let j, isNew = false;
+  try { j = await authApi('signInWithPassword', body); } catch (e) {
+    if (!/INVALID_LOGIN_CREDENTIALS|EMAIL_NOT_FOUND|INVALID_PASSWORD/.test(e.code) || sync) throw e;
+    const r = await ask('初めて使いますか？', `「${email}」でログインできませんでした。\n\n1台目なら「新しく始める」を押してください。\n2台目以降なら、メールアドレスかパスワードが1台目と違います。`,
+      [['新しく始める（1台目）', 'new', 'primary'], ['打ち直す', null]]);
+    if (!r) return '1台目と同じメールアドレスとパスワードを入れてください。';
+    try { j = await authApi('signUp', body); } catch (e2) {
+      if (/EMAIL_EXISTS/.test(e2.code)) return 'このメールアドレスは登録済みで、パスワードが違います。';
+      throw e2;
+    }
+    isNew = true;
+  }
+  const sp = 'users/' + j.localId, same = sync && sync.sp === sp ? sync : null;
   if (sync && !same) return '別のアカウントです。先にログアウトしてください。';
   setToken(j.idToken, j.expiresIn);
   $('sPass').value = '';
-  const ok = await connect({ sp, kind: 'user', email: j.email, refresh: j.refreshToken, cursor: same && same.cursor, last: same && same.last });
-  if (!ok) { idToken = null; return 'ログインをやめました。'; }
-  return isNew ? '登録しました。他の端末でも、同じメールアドレスとパスワードでログインしてください。' : 'ログインしました。';
+  await connect({ sp, kind: 'user', email: j.email, refresh: j.refreshToken, cursor: same && same.cursor, last: same && same.last });
+  return syncErr ? '' : isNew ? '始めました。次に、もう1台でも同じメールアドレスとパスワードを入れてください。' : 'つながりました。';
 });
+// 同期先が決まっているのに、端末だけに残っているポイント
+const localOnly = () => sync ? points.filter(p => p.sp !== sync.sp) : [];
+async function includeAll(list, sp) {
+  for (const p of list) await changePoint(p.id, o => o && { ...o, sp, u: undefined, dirty: true, m: o.m || o.t || 1 });
+}
 
 function showSync() {
   if (!syncReady()) return;
   const user = sync && sync.kind === 'user', need = !sync || sync.expired;
   $('shareOff').hidden = !!sync;
   $('loginBox').hidden = !need;
-  $('signUp').hidden = !!sync;
+  $('loginGo').textContent = sync ? 'ログインし直す' : '共有を始める';
   $('shareOn').hidden = !sync;
   $('codeBox').hidden = !sync || user;
   const when = sync && sync.last ? new Date(sync.last).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'まだ';
   const state = syncing ? '同期しています…' : syncErr || (sync && sync.expired ? 'ログインし直してください。' : `最後の同期: ${when}`);
-  $('syncState').textContent = !sync ? '他の端末とは共有していません。' : `${user ? sync.email : '共有コードを使用中'}・${state}`;
+  $('syncState').textContent = !sync ? '他の端末とは共有していません。' : `共有中（${user ? sync.email : 'コード'}）・${state}`;
   if (!sync) return;
   $('shareWho').textContent = user ? `ログイン中: ${sync.email}` : '共有コードを使用中';
-  $('shareState').textContent = state;
+  const n = points.filter(p => p.sp === sync.sp).length, rest = localOnly().length;
+  $('shareState').textContent = `共有中のポイント: ${n}件\n${state}`;
+  $('includeRest').hidden = !rest;
+  $('includeRest').textContent = `この端末だけの${rest}件も共有に入れる`;
   $('disconnect').textContent = user ? 'ログアウト' : '共有をやめる';
   if (!user && $('codeText').textContent !== prettyCode(sync.code)) {
     $('codeText').textContent = prettyCode(sync.code);
@@ -304,6 +326,7 @@ function readJoinLink() {
   openShare(standalone() ? '「このコードで参加」を押してください。'
     : 'ホーム画面のアイコンから使う場合は、下のコードをコピーし、アイコンから開いた「ポイント」→「共有の設定」に貼り付けてください。');
   $('codeInCopy').hidden = standalone();
+  $('shareOff').open = true;
   $('loginBox').hidden = true; // コードの欄が画面の上に来るようにする
 }
 function initSync() {
@@ -311,8 +334,9 @@ function initSync() {
   $('shareRow').hidden = false;
   sync = pref('sync') || null;
   $('shareOpen').onclick = () => openShare();
-  $('loginForm').onsubmit = e => { e.preventDefault(); signIn(false); };
-  $('signUp').onclick = () => signIn(true);
+  $('loginForm').onsubmit = e => { e.preventDefault(); signIn(); };
+  $('showPass').onchange = e => { $('sPass').type = e.target.checked ? 'text' : 'password'; };
+  $('includeRest').onclick = () => shareTask(async () => { if (sync.kind === 'code' && !confirm('同じコードを使う人全員に見えるようになります。入れますか？')) return ''; await includeAll(localOnly(), sync.sp); await runSync(); return syncErr ? '' : '共有に入れました。'; });
   $('forgot').onclick = () => shareTask(async () => {
     const email = $('sMail').value.trim();
     if (!email) return 'メールアドレスを入れてから押してください。';
@@ -344,7 +368,7 @@ function initSync() {
   $('disconnect').onclick = disconnect;
   addEventListener('online', () => runSync());
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') runSync(); });
-  setInterval(() => { if (document.visibilityState === 'visible') runSync(); }, 120000);
+  setInterval(() => { if (document.visibilityState === 'visible') runSync(); }, 30000);
   addEventListener('hashchange', readJoinLink);
   showSync();
   readJoinLink();

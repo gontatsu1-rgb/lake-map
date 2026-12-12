@@ -89,3 +89,6 @@ progress{width:100%;height:14px;margin-top:12px;accent-color:var(--float)}
 .code{font:700 21px/1.5 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;-webkit-user-select:all;user-select:all}
 #codeQr svg{display:block;width:200px;height:200px;margin:12px 0;background:#fff}
 button:disabled{opacity:.5}
+summary{min-height:48px;display:flex;align-items:center;font-weight:700;border-top:1px solid var(--line);margin-top:14px;cursor:pointer}
+summary::before{content:'＋';margin-right:8px}
+details[open] summary::before{content:'−'}
