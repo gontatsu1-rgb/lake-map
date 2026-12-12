@@ -1,6 +1,7 @@
 'use strict';
 /* 海の水深。app.js より先に読み込む（getTile, toBitmap, tileCanvas, opt は app.js にある）。
    広域: GEBCO_2026 を加工した sea/8/{x}/{y}.png（約450m間隔のデータ）から等深線をその場で描く。
+   東京湾・相模湾: 内閣府の地形データ（岸沿い10m間隔）を加工した sea/11, sea/13 を優先して使う。場所は fine.js の FINE。
    沿岸: 国土地理院の沿岸海域土地条件図（ccm1, ccm2）。一部の海岸だけにある。 */
 
 // [名称, 緯度, 経度, 縮尺]
@@ -16,28 +17,42 @@ const SEAS = [
 
 /* ---------- 広域データ ---------- */
 const SEA_Z = 8, SEA_W = 260;
-const seaUrl = (x, y) => new URL(`sea/${SEA_Z}/${x}/${y}.png`, document.baseURI).href;
+const seaUrl = (z, x, y) => new URL(`sea/${z}/${x}/${y}.png`, document.baseURI).href;
+// タイル(z,x,y)を描くのに使える水深タイルを、細かい順に返す
+function seaSources(z, x, y) {
+  const out = [];
+  for (const k of [13, 11]) if (z >= k && FINE[k].has((x >> (z - k)) + '/' + (y >> (z - k)))) out.push(k);
+  return [...out, SEA_Z].map(k => ({ z: k, x: x >> (z - k), y: y >> (z - k) }));
+}
+async function bestSea(z, x, y) { // 細かいタイルが未保存で圏外なら、粗いタイルで代用する
+  let err = null;
+  for (const t of seaSources(z, x, y)) {
+    try { const g = await seaGrid(t); if (g) return { g, z: t.z }; } catch (e) { err = e; }
+  }
+  if (err) throw err;
+  return null;
+}
 const seaCache = new Map();
-async function loadSea(x, y) {
-  const buf = await getTile(seaUrl(x, y));
+async function loadSea(z, x, y) {
+  const buf = await getTile(seaUrl(z, x, y));
   if (!buf) return null;
   const bm = await toBitmap(buf), cv = document.createElement('canvas');
   cv.width = cv.height = SEA_W;
   const g = cv.getContext('2d', { willReadFrequently: true });
   g.drawImage(bm, 0, 0);
   bm.close();
-  const d = g.getImageData(0, 0, SEA_W, SEA_W).data, out = new Float32Array(SEA_W * SEA_W);
-  for (let i = 0, j = 0; i < out.length; i++, j += 4) out[i] = (d[j] * 256 + d[j + 1]) / 2 - 40;
+  const d = g.getImageData(0, 0, SEA_W, SEA_W).data, out = new Float32Array(SEA_W * SEA_W), unit = z === SEA_Z ? 2 : 20;
+  for (let i = 0, j = 0; i < out.length; i++, j += 4) out[i] = (d[j] * 256 + d[j + 1]) / unit - 40;
   return out;
 }
-function seaGrid(x, y) {
-  const k = x + '/' + y;
+function seaGrid({ z, x, y }) {
+  const k = z + '/' + x + '/' + y;
   let p = seaCache.get(k);
   if (!p) {
-    p = loadSea(x, y);
+    p = loadSea(z, x, y);
     p.catch(() => seaCache.delete(k));
     seaCache.set(k, p);
-    if (seaCache.size > 24) seaCache.delete(seaCache.keys().next().value);
+    if (seaCache.size > 48) seaCache.delete(seaCache.keys().next().value);
   }
   return p;
 }
@@ -53,18 +68,21 @@ function seaValue(g, px, py) {
   }
   return r;
 }
-// 地図タイル c (縮尺8以上) を n 等分した格子点 (n+1)^2 の水深。海のデータがなければ null
+// 地図タイル c (縮尺8以上) を n 等分した格子点 (n+1)^2 の水深 v。海のデータがなければ null
 async function seaLattice(c, n) {
-  const up = c.z - SEA_Z, k = 2 ** up, g = await seaGrid(c.x >> up, c.y >> up);
-  if (!g) return null;
+  const src = await bestSea(c.z, c.x, c.y);
+  if (!src) return null;
+  const g = src.g, k = 2 ** (c.z - src.z);
   const s = 256 / k, x0 = (c.x % k) * s, y0 = (c.y % k) * s, out = new Float32Array((n + 1) * (n + 1));
   for (let j = 0, o = 0; j <= n; j++) for (let i = 0; i <= n; i++, o++) out[o] = seaValue(g, x0 + i * s / n, y0 + j * s / n);
-  return out;
+  return { v: out, fine: src.z > SEA_Z };
 }
 async function seaDepthAt(ll) { // 数値 / NaN=海ではない / 例外=未保存かつ圏外
-  const p = L.CRS.EPSG3857.latLngToPoint(ll, SEA_Z), x = Math.floor(p.x / 256), y = Math.floor(p.y / 256);
-  const g = await seaGrid(x, y), d = g ? seaValue(g, p.x - x * 256, p.y - y * 256) : NaN;
-  return d > 1 ? d : NaN;
+  const q = L.CRS.EPSG3857.latLngToPoint(ll, 13).divideBy(256), src = await bestSea(13, Math.floor(q.x), Math.floor(q.y));
+  if (!src) return NaN;
+  const p = L.CRS.EPSG3857.latLngToPoint(ll, src.z), fine = src.z > SEA_Z, d = seaValue(src.g, p.x % 256, p.y % 256);
+  if (d <= (fine ? .5 : 1)) return NaN;
+  return fine && d < 100 ? +d.toFixed(1) : Math.round(d);
 }
 
 /* ---------- 等深線 ---------- */
@@ -74,8 +92,15 @@ const LEVELS = {
   mid: [10, 20, 30, 50, 70, 100, 150, 200, 300, 400, 500, 700, ...range(1000, 10000, 500)],
   near: [...range(10, 200, 10), ...range(250, 1000, 50), ...range(1100, 10000, 100)]
 };
-const levelsFor = z => z < 10 ? LEVELS.far : z < 12 ? LEVELS.mid : LEVELS.near;
-const isMajor = v => v === 50 || v % 100 === 0;
+const DEEP = [...range(250, 1000, 50), ...range(1100, 10000, 100)];
+const FINE_LEVELS = {
+  11: [5, 10, 15, 20, 30, 40, 50, 70, 100, 150, ...range(200, 10000, 100)],
+  12: [...range(5, 50, 5), ...range(60, 200, 10), ...DEEP],
+  13: [...range(2, 30, 2), ...range(35, 100, 5), ...range(110, 200, 10), ...DEEP],
+  14: [...range(1, 30, 1), ...range(32, 60, 2), ...range(65, 100, 5), ...range(110, 200, 10), ...DEEP]
+};
+const levelsFor = (z, fine) => fine ? FINE_LEVELS[Math.min(14, z)] : z < 10 ? LEVELS.far : z < 12 ? LEVELS.mid : LEVELS.near;
+const isMajor = (v, fine) => fine && v <= 50 ? v % 10 === 0 : v === 50 || v % 100 === 0;
 function contour(v, n, lv) { // マーチングスクエア法。線分 [x1,y1,x2,y2] を格子単位で返す
   const out = [], w = n + 1;
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
@@ -98,16 +123,18 @@ const SeaLayer = L.GridLayer.extend({
   createTile(c, done) { return tileCanvas(this, c, done, 512); },
   async paint(cv, c) {
     if (opt.ccm && c.z >= CCM_MIN && await ccmExists(c)) return; // 詳しい図がある所では、粗い線を重ねない
-    const n = c.z < 10 ? 128 : 64, v = await seaLattice(c, n);
-    if (!v) return;
+    const n = c.z < 10 || (c.z > 10 && c.z < 15) ? 128 : 64, sea = await seaLattice(c, n);
+    if (!sea) return;
+    const { v, fine } = sea;
     let lo = Infinity, hi = -Infinity;
     for (const d of v) { if (d < lo) lo = d; if (d > hi) hi = d; }
-    const g = cv.getContext('2d'), s = 256 / n, labels = [];
+    const g = cv.getContext('2d'), s = 256 / n, lines = [], labels = [];
     g.scale(2, 2);
     g.lineCap = 'round';
-    for (const lv of levelsFor(c.z)) {
+    for (const lv of levelsFor(c.z, fine)) {
       if (lv <= lo || lv > hi) continue;
-      const seg = contour(v, n, lv), major = isMajor(lv);
+      const seg = contour(v, n, lv), major = isMajor(lv, fine);
+      lines.push({ lv, seg, major });
       g.beginPath();
       for (const [a, b, p, q] of seg) { g.moveTo(a * s, b * s); g.lineTo(p * s, q * s); }
       g.strokeStyle = '#ffffff99';
@@ -116,7 +143,9 @@ const SeaLayer = L.GridLayer.extend({
       g.strokeStyle = '#0a4f86';
       g.lineWidth = major ? 1.7 : .8;
       g.stroke();
-      // 数字は線ごとに1か所、タイルの端と他の数字を避けて置く
+    }
+    // 数字は線ごとに1か所、太い線を優先し、タイルの端と他の数字を避けて置く
+    for (const { lv, seg } of lines.sort((a, b) => b.major - a.major)) {
       let best = null, bd = Infinity;
       for (const [a, b, p, q] of seg) {
         const x = (a + p) / 2 * s, y = (b + q) / 2 * s, d = Math.hypot(x - 128, y - 128);

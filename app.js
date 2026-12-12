@@ -114,7 +114,7 @@ async function sounding(ll) {
   let err = null;
   try { const d = await depthAt(ll); if (d === d) return { d: +d.toFixed(1), coarse: false }; } catch (e) { err = e; }
   const s = await seaDepthAt(ll);
-  if (s === s) return { d: Math.round(s), coarse: true };
+  if (s === s) return { d: s, coarse: true };
   if (err) throw err;
   return null;
 }
@@ -140,8 +140,9 @@ const BandLayer = L.GridLayer.extend({
       }
       ctx.putImageData(im, dx, dy);
     };
-    const n0 = 64, sea = await seaLattice(c, n0).catch(() => null);
-    if (sea) {
+    const n0 = 64, lattice = await seaLattice(c, n0).catch(() => null);
+    if (lattice) {
+      const sea = lattice.v;
       const im = ctx.createImageData(256, 256), w = n0 + 1;
       for (let y = 0, o = 0; y < 256; y++) for (let x = 0; x < 256; x++, o += 4) {
         const fx = (x + .5) / 4, fy = (y + .5) / 4, i = Math.floor(fx), j = Math.floor(fy), a = fx - i, b = fy - j, k = j * w + i;
@@ -172,7 +173,7 @@ const opt = Object.assign({ base: 'std', lakeOpacity: .85, sea: true, ccm: true,
 let baseLayer, lakeLayer, bandLayer, seaLayer, ccmLayer, outline, kind;
 function setSea() {
   for (const l of [seaLayer, ccmLayer]) if (l) l.remove();
-  seaLayer = opt.sea ? new SeaLayer({ pane: 'sea', minZoom: 8, maxZoom: 19, attribution: 'GEBCO' }).addTo(map) : null;
+  seaLayer = opt.sea ? new SeaLayer({ pane: 'sea', minZoom: 8, maxZoom: 19, attribution: 'GEBCO, 内閣府' }).addTo(map) : null;
   ccmLayer = opt.ccm ? new CcmLayer({ pane: 'ccm', minZoom: CCM_MIN, maxZoom: 19, opacity: opt.lakeOpacity }).addTo(map) : null;
   setOutline();
 }
@@ -540,6 +541,8 @@ function upperCount(b, zmax, photo) {
   for (let z = ZMIN; z <= zmax; z++) { const [x0, y0, x1, y1] = tileRange(b, z); n += (x1 - x0 + 1) * (y1 - y0 + 1) * (photo ? 2 : 1); }
   return n;
 }
+// 範囲内の海の水深タイル（広域と、東京湾・相模湾の細かいもの）
+const seaTiles = b => [SEA_Z, 11, 13].flatMap(z => tilesIn(b, z).filter(t => z === SEA_Z || FINE[z].has(t.join('/'))).map(t => seaUrl(z, ...t)));
 // 詳しい沿岸図は1枚が重いので、枚数が収まる縮尺までにする（足りない分は拡大表示で補う）
 function ccmPlan(b, zmax) {
   let n = 0, z = CCM_MIN - 1;
@@ -557,12 +560,18 @@ function savePlan(b, zmax, photo) {
   if (upperCount(b, 14, photo) > LIMIT) return { over: true };
   const lakeKm = LAKES.reduce((a, l) => a + (l[2] < b.n && l[2] > b.s && l[3] < b.e && l[3] > b.w ? LAKE_AREA[l[4]] : 0), 0);
   const lake = lakeKm * 8 * 4 ** (zmax - 16), ccm = ccmPlan(b, zmax); // 縮尺16のタイルは約0.25km2。粗い縮尺と岸の端数を含めて約8枚/km2
-  const n = Math.round((full ? all : upperCount(b, 14, photo) + lake * (photo ? 2 : 1)) + lake + ccm.n);
-  return { full, ccmZ: ccm.z, n, mb: Math.max(1, Math.round((n - ccm.n) * .03 + ccm.n * .1)), over: n > LIMIT };
+  const n = Math.round((full ? all : upperCount(b, 14, photo) + lake * (photo ? 2 : 1)) + lake + ccm.n + seaTiles(b).length);
+  return { full, ccmZ: ccm.z, n, mb: Math.max(1, Math.round((n - ccm.n) * .045 + ccm.n * .1)), over: n > LIMIT };
 }
-const viewBox = () => { const b = map.getBounds(); return { n: b.getNorth(), s: b.getSouth(), w: b.getWest(), e: b.getEast() }; };
+const viewBox = () => { map.invalidateSize({ animate: false }); const b = map.getBounds(); return { n: b.getNorth(), s: b.getSouth(), w: b.getWest(), e: b.getEast() }; };
 function estimate() {
-  const p = savePlan(viewBox(), +$('zmax').value, $('withPhoto').checked), over = p.over;
+  const box = viewBox(), size = map.getSize();
+  if (size.x < 100 || size.y < 100) { // 地図が画面に出ていないと、狭すぎる範囲を保存してしまう
+    $('estimate').textContent = '地図の表示が小さすぎます。画面を縦にするか、アプリを開き直してください。';
+    $('dl').disabled = true;
+    return;
+  }
+  const p = savePlan(box, +$('zmax').value, $('withPhoto').checked), over = p.over;
   $('estimate').textContent = over ? '範囲が広すぎます。地図を拡大するか、「粗め」を選んでください。'
     : `目安: 約${p.n.toLocaleString()}枚、${p.mb} MB。${p.full ? '' : '範囲が広いため、陸や海の地図は少し粗く保存します。港や釣り場の周りは、拡大してもう一度保存すると細かくなります。'}`;
   $('dl').disabled = over || !!job;
@@ -601,7 +610,7 @@ async function runSave(area) {
   };
   const { full, ccmZ } = savePlan(area.b, area.zmax, area.photo);
   try {
-    await pool(tilesIn(area.b, SEA_Z), t => one(seaUrl(...t)));
+    await pool(seaTiles(area.b), one);
     for (let z = ZMIN; z <= area.zmax && !my.stop; z++) {
       const all = tilesIn(area.b, z), next = new Set(), inLake = t => next.has(t.join('/'));
       if (z >= 11) {
@@ -634,9 +643,11 @@ async function removeArea(a) {
 }
 async function loadAreas() {
   areas = await dbAll('areas');
+  // 細かい等深線が加わる前に保存した海は、追加の保存を案内する
+  const old = a => a.complete && seaTiles(a.b).some(u => u.includes('/sea/1') && !a.urls.includes(u));
   $('areaList').replaceChildren(...areas.map(a =>
-    item(a.name, `${(a.bytes / 1e6).toFixed(1)} MB・${a.complete ? '保存完了' : '途中まで'}${a.photo ? '・写真あり' : ''}`,
-      a.complete ? ['地図', () => { setFollow(false); $('offline').close(); map.fitBounds([[a.b.s, a.b.w], [a.b.n, a.b.e]]); }] : ['続きを保存', () => runSave(a)],
+    item(a.name, `${(a.bytes / 1e6).toFixed(1)} MB・${old(a) ? '細かい等深線が未保存' : a.complete ? '保存完了' : '途中まで'}${a.photo ? '・写真あり' : ''}`,
+      old(a) ? ['追加で保存', () => runSave(a)] : a.complete ? ['地図', () => { setFollow(false); $('offline').close(); map.fitBounds([[a.b.s, a.b.w], [a.b.n, a.b.e]]); }] : ['続きを保存', () => runSave(a)],
       ['削除', () => removeArea(a), 'danger'])));
   if (!areas.length) $('areaList').append(empty('まだありません。'));
   savedPill();
