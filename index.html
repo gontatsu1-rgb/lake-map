@@ -15,7 +15,7 @@
 </head>
 <body>
 <header>
-  <select id="lake" aria-label="湖を選ぶ"></select>
+  <select id="lake" aria-label="湖・海を選ぶ"></select>
   <button id="saved" class="pill"></button>
 </header>
 <main>
@@ -52,7 +52,12 @@
     <label><input type="radio" name="base" value="std"> 地形図</label>
     <label><input type="radio" name="base" value="seamlessphoto"> 航空写真</label>
   </fieldset>
-  <label class="row">湖沼図の濃さ <input id="lakeOpacity" type="range" min="0" max="1" step="0.05"></label>
+  <fieldset><legend>海の図</legend>
+    <label><input id="seaOn" type="checkbox"> 広域の等深線（全国・大まか）</label>
+    <label><input id="ccmOn" type="checkbox"> 詳しい沿岸図（一部の海岸）</label>
+    <p class="note">緑の点線で囲まれた所には、1m間隔の等深線と底質が載った詳しい図があります。拡大すると表示されます。</p>
+  </fieldset>
+  <label class="row">湖沼図・沿岸図の濃さ <input id="lakeOpacity" type="range" min="0" max="1" step="0.05"></label>
   <fieldset><legend>狙う水深を色で表示</legend>
     <label><input id="bandOn" type="checkbox"> 色をつける</label>
     <div class="range"><input id="bandMin" type="number" inputmode="decimal" min="0" step="0.5" aria-label="浅い側"> m から
@@ -82,7 +87,7 @@
 
 <dialog id="offline">
   <h2>地図を保存</h2>
-  <p>今、画面に見えている範囲を保存します。湖全体が入るように地図を合わせてください。</p>
+  <p>今、画面に見えている範囲を保存します。湖全体や、行く海域が入るように地図を合わせてください。</p>
   <label class="stack">細かさ <select id="zmax"><option value="16">標準（おすすめ）</option><option value="17">詳細（容量は数倍）</option><option value="15">粗め（大きな湖向け）</option></select></label>
   <label><input id="withPhoto" type="checkbox"> 航空写真も保存する</label>
   <p class="note" id="estimate"></p>
@@ -99,7 +104,7 @@
   <h2>使い方</h2>
   <ol>
     <li>Safariの共有ボタンから「ホーム画面に追加」を選び、そのアイコンから開きます。</li>
-    <li>電波のある場所で湖を選び、「地図を保存」を押します。</li>
+    <li>電波のある場所で湖や海を選び、「地図を保存」を押します。</li>
     <li>出発前に機内モードで開き、地図が出ることを確かめます。</li>
     <li>船上で「現在地」を押し、位置情報を許可します。</li>
   </ol>
@@ -107,11 +112,14 @@
   <p>航跡は、画面が点いていてこのアプリを表示している間だけ記録します。画面は自動で消えないようにしますが、電池を多く使います。</p>
   <p>大切なポイントは「GPXに書き出す」で控えを残してください。</p>
   <p><strong>航行の安全確認には使えません。</strong>水深は測量当時の基準水面からの深さで、今の水位や湖底とは異なることがあります。浅瀬や障害物は目視と魚探で確認してください。</p>
-  <p class="note">出典: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 地理院タイル</a>（標準地図、全国最新写真、湖沼図、湖沼データ、湖水深タイル）。水深の色分けは湖水深タイルを加工して作成。</p>
+  <p><strong>海の水深はさらに大まかです。</strong>「約」の付いた水深と広域の等深線は約450m間隔のデータから作っており、小さな根や瀬は載っていません。岸近くでは実際と大きく違うことがあります。航海には海上保安庁の海図を使ってください。</p>
+  <p class="note">出典: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 地理院タイル</a>（標準地図、全国最新写真、湖沼図、湖沼データ、湖水深タイル、沿岸海域土地条件図）。海の広域等深線と水深: <a href="https://www.gebco.net/" target="_blank" rel="noopener">GEBCO</a> Compilation Group (2026) GEBCO 2026 Grid (doi:10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa)。水深の色分けは湖水深タイルとGEBCOを、広域等深線はGEBCOを加工して作成。</p>
 </dialog>
 
 <script src="vendor/leaflet.js"></script>
 <script src="lakes.js"></script>
+<script src="cov.js"></script>
+<script src="sea.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

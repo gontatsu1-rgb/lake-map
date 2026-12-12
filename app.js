@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const HOST = 'https://cyberjapandata.gsi.go.jp/xyz/';
-const MAX_NATIVE = { std: 18, seamlessphoto: 18, lakedata: 18, lake1: 17, lakedepth: 14 };
+const MAX_NATIVE = { std: 18, seamlessphoto: 18, lakedata: 18, lake1: 17, lakedepth: 14, ccm1: 16, ccm2: 16 };
 const tileUrl = (l, z, x, y) => `${HOST}${l}/${z}/${x}/${y}.${l === 'seamlessphoto' ? 'jpg' : 'png'}`;
 
 /* ---------- 端末内の保存領域 ---------- */
@@ -53,28 +53,29 @@ async function getTile(url) {
 }
 const toBitmap = buf => createImageBitmap(new Blob([buf]), { colorSpaceConversion: 'none' })
   .catch(() => createImageBitmap(new Blob([buf])));
-function tileCanvas(layer, c, done) {
+function tileCanvas(layer, c, done, size = 256) {
   const cv = L.DomUtil.create('canvas');
-  cv.width = cv.height = 256;
+  cv.width = cv.height = size;
   layer.paint(cv, c).then(() => done(null, cv), e => done(e, cv));
   return cv;
 }
 
 // 保存していない細かい縮尺は、粗い縮尺のタイルを拡大して埋める
+async function drawTile(ctx, name, c, zmin = 5) {
+  for (let up = Math.max(0, c.z - MAX_NATIVE[name]); up <= 7 && c.z - up >= zmin; up++) {
+    let buf;
+    try { buf = await getTile(tileUrl(name, c.z - up, c.x >> up, c.y >> up)); } catch { continue; }
+    if (!buf) return;
+    const bm = await toBitmap(buf), n = 2 ** up, s = 256 / n;
+    ctx.drawImage(bm, (c.x % n) * s, (c.y % n) * s, s, s, 0, 0, 256, 256);
+    bm.close();
+    return;
+  }
+}
 const TileLayer = L.GridLayer.extend({
   initialize(name, o) { this.name = name; L.GridLayer.prototype.initialize.call(this, o); },
   createTile(c, done) { return tileCanvas(this, c, done); },
-  async paint(cv, c) {
-    for (let up = Math.max(0, c.z - MAX_NATIVE[this.name]); up <= 7 && c.z - up >= 5; up++) {
-      let buf;
-      try { buf = await getTile(tileUrl(this.name, c.z - up, c.x >> up, c.y >> up)); } catch { continue; }
-      if (!buf) return;
-      const bm = await toBitmap(buf), n = 2 ** up, s = 256 / n;
-      cv.getContext('2d').drawImage(bm, (c.x % n) * s, (c.y % n) * s, s, s, 0, 0, 256, 256);
-      bm.close();
-      return;
-    }
-  }
+  paint(cv, c) { return drawTile(cv.getContext('2d'), this.name, c); }
 });
 
 /* ---------- 水深（湖水深タイル: 縮尺14、RGB値から 0.01m 単位で復元） ---------- */
@@ -108,6 +109,16 @@ async function depthAt(ll) { // 数値 / NaN=データなし / 例外=未保存�
   const g = await depthGrid(x, y);
   return g ? g[Math.floor(p.y - y * 256) * 256 + Math.floor(p.x - x * 256)] : NaN;
 }
+// {d, coarse} / null=水深データなし / 例外=未保存かつ圏外
+async function sounding(ll) {
+  let err = null;
+  try { const d = await depthAt(ll); if (d === d) return { d: +d.toFixed(1), coarse: false }; } catch (e) { err = e; }
+  const s = await seaDepthAt(ll);
+  if (s === s) return { d: Math.round(s), coarse: true };
+  if (err) throw err;
+  return null;
+}
+const depthText = p => p.depth ? `${p.coarse ? '約 ' : ''}${p.depth} m` : '';
 function sample(g, fx, fy) {
   const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(255, x0 + 1), y1 = Math.min(255, y0 + 1), a = fx - x0, b = fy - y0;
   const v = (g[y0 * 256 + x0] * (1 - a) + g[y0 * 256 + x1] * a) * (1 - b) + (g[y1 * 256 + x0] * (1 - a) + g[y1 * 256 + x1] * a) * b;
@@ -122,13 +133,24 @@ const BandLayer = L.GridLayer.extend({
     const draw = async (tx, ty, sx, sy, sn, dx, dy, dn) => {
       const g = await depthGrid(tx, ty).catch(() => null);
       if (!g) return;
-      const im = ctx.createImageData(dn, dn);
+      const im = ctx.getImageData(dx, dy, dn, dn);
       for (let j = 0, o = 0; j < dn; j++) for (let i = 0; i < dn; i++, o += 4) {
         const v = sample(g, clamp(sx + (i + .5) * sn / dn - .5), clamp(sy + (j + .5) * sn / dn - .5));
         if (v >= lo && v <= hi) im.data.set([255, 106, 19, 150], o);
       }
       ctx.putImageData(im, dx, dy);
     };
+    const n0 = 64, sea = await seaLattice(c, n0).catch(() => null);
+    if (sea) {
+      const im = ctx.createImageData(256, 256), w = n0 + 1;
+      for (let y = 0, o = 0; y < 256; y++) for (let x = 0; x < 256; x++, o += 4) {
+        const fx = (x + .5) / 4, fy = (y + .5) / 4, i = Math.floor(fx), j = Math.floor(fy), a = fx - i, b = fy - j, k = j * w + i;
+        const v = (sea[k] * (1 - a) + sea[k + 1] * a) * (1 - b) + (sea[k + w] * (1 - a) + sea[k + w + 1] * a) * b;
+        if (v > 1 && v >= lo && v <= hi) im.data.set([255, 106, 19, 120], o);
+      }
+      ctx.putImageData(im, 0, 0);
+    }
+    if (c.z < 12) return; // 湖の水深は縮尺12から
     if (c.z >= 14) {
       const up = c.z - 14, n = 2 ** up, s = 256 / n;
       return draw(c.x >> up, c.y >> up, (c.x % n) * s, (c.y % n) * s, s, 0, 0, 256);
@@ -143,47 +165,67 @@ const BandLayer = L.GridLayer.extend({
 const view = pref('view') || { lat: 35.2075, lng: 139.0015, z: 13 };
 const map = L.map('map', { zoomControl: false, minZoom: 5, maxZoom: 19 }).setView([view.lat, view.lng], view.z);
 map.attributionControl.setPrefix(false).addAttribution('出典: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 地理院タイル</a>');
-for (const [n, z] of [['lake', 250], ['band', 260]]) map.createPane(n).style.zIndex = z;
+for (const [n, z] of [['ccm', 240], ['sea', 245], ['lake', 250], ['band', 260]]) map.createPane(n).style.zIndex = z;
 L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
 
-const opt = Object.assign({ base: 'std', lakeOpacity: .85, bandOn: false, bandMin: 5, bandMax: 10 }, pref('opt'));
-let baseLayer, lakeLayer, bandLayer, kind;
+const opt = Object.assign({ base: 'std', lakeOpacity: .85, sea: true, ccm: true, bandOn: false, bandMin: 5, bandMax: 10 }, pref('opt'));
+let baseLayer, lakeLayer, bandLayer, seaLayer, ccmLayer, outline, kind;
+function setSea() {
+  for (const l of [seaLayer, ccmLayer]) if (l) l.remove();
+  seaLayer = opt.sea ? new SeaLayer({ pane: 'sea', minZoom: 8, maxZoom: 19, attribution: 'GEBCO' }).addTo(map) : null;
+  ccmLayer = opt.ccm ? new CcmLayer({ pane: 'ccm', minZoom: CCM_MIN, maxZoom: 19, opacity: opt.lakeOpacity }).addTo(map) : null;
+  setOutline();
+}
+function setOutline() {
+  const on = opt.ccm && map.getZoom() >= 8 && map.getZoom() < CCM_MIN;
+  if (on && !outline) outline = covOutline().addTo(map);
+  if (!on && outline) { outline.remove(); outline = null; }
+}
 function setBase() {
   if (baseLayer) baseLayer.remove();
   baseLayer = new TileLayer(opt.base, { maxZoom: 19 }).addTo(map);
 }
 const nearestLake = c => LAKES.reduce((a, l) => { const d = c.distanceTo([l[2], l[3]]); return d < a.d ? { d, l } : a; }, { d: Infinity }).l;
+const LAKE_REACH = { 12: 35000, 13: 15000, 14: 8000, 15: 5000, 16: 3000 }; // 湖の大きさの目安(m)
 function setLake() {
   const c = map.getCenter(), l = nearestLake(c), sel = LAKES[$('lake').value];
-  // 同じ座標で登録された湖（大沼・小沼）は、選んだ方の表示を保つ
-  if (!sel || sel[2] !== l[2] || sel[3] !== l[3]) $('lake').value = c.distanceTo([l[2], l[3]]) < 40000 ? LAKES.indexOf(l) : '';
+  if (c.distanceTo([l[2], l[3]]) < LAKE_REACH[l[4]]) {
+    // 同じ座標で登録された湖（大沼・小沼）は、選んだ方の表示を保つ
+    if (!sel || sel[2] !== l[2] || sel[3] !== l[3]) $('lake').value = LAKES.indexOf(l);
+  } else {
+    const d = SEAS.map(s => c.distanceTo([s[1], s[2]])), i = d.indexOf(Math.min(...d));
+    $('lake').value = d[i] < 45000 ? 's' + i : '';
+  }
   if (kind === l[5]) return;
   kind = l[5];
   if (lakeLayer) lakeLayer.remove();
   map.getPane('lake').classList.toggle('lake1', kind === 'lake1'); // 古い湖沼図は白地なので下の地図に掛け合わせる
   lakeLayer = new TileLayer(kind, { pane: 'lake', minZoom: 11, maxZoom: 19, opacity: opt.lakeOpacity }).addTo(map);
   $('bandNote').textContent = kind === 'lake1'
-    ? 'この湖には水深の数値データがないため、色分けと水深表示は使えません。湖沼図の等深線をご覧ください。'
-    : '地図をある程度拡大すると表示されます。';
+    ? '近くの湖には水深の数値データがないため、湖での色分けと水深表示は使えません。湖沼図の等深線をご覧ください。'
+    : '湖は、地図をある程度拡大すると表示されます。海の色分けは大まかな目安です。';
 }
 function setBand() {
   if (bandLayer) bandLayer.remove();
   bandLayer = null;
   const lo = Math.min(opt.bandMin, opt.bandMax), hi = Math.max(opt.bandMin, opt.bandMax);
-  if (opt.bandOn) bandLayer = new BandLayer({ pane: 'band', minZoom: 12, maxZoom: 19, lo, hi }).addTo(map);
+  if (opt.bandOn) bandLayer = new BandLayer({ pane: 'band', minZoom: 8, maxZoom: 19, lo, hi }).addTo(map);
 }
 const groups = {};
-$('lake').append(new Option('湖を選ぶ', ''));
+$('lake').append(new Option('湖・海を選ぶ', ''));
 LAKES.forEach((l, i) => {
   groups[l[1]] ||= Object.assign(document.createElement('optgroup'), { label: l[1] });
   groups[l[1]].append(new Option(`${l[0]}（最大 ${l[6].replace(/[()]/g, '')}m）`, i));
 });
-$('lake').append(...Object.values(groups));
+const seaGroup = Object.assign(document.createElement('optgroup'), { label: '海' });
+SEAS.forEach((s, i) => seaGroup.append(new Option(s[0], 's' + i)));
+$('lake').append(seaGroup, ...Object.values(groups));
 $('lake').onchange = e => {
-  const l = LAKES[e.target.value];
-  if (!l) return;
+  const v = e.target.value, s = v[0] === 's' && SEAS[v.slice(1)], l = LAKES[v], small = innerWidth < 700 ? 1 : 0;
+  if (!s && !l) return;
   setFollow(false);
-  map.setView([l[2], l[3]], Math.max(11, l[4] - (innerWidth < 700 ? 1 : 0)), { animate: false });
+  if (s) map.setView([s[1], s[2]], s[3] - small, { animate: false });
+  else map.setView([l[2], l[3]], Math.max(11, l[4] - small), { animate: false });
 };
 $('zin').onclick = () => map.zoomIn();
 $('zout').onclick = () => map.zoomOut();
@@ -193,10 +235,11 @@ let pos = null, follow = false, depthSeq = 0;
 async function showDepth() {
   const n = ++depthSeq, live = follow && pos;
   let t;
-  try { const d = await depthAt(live ? pos.ll : map.getCenter()); t = d === d ? d.toFixed(1) + ' m' : '--'; } catch { t = '未保存'; }
+  try { const s = await sounding(live ? pos.ll : map.getCenter()); t = !s ? '--' : s.coarse ? `約${s.d} m` : s.d.toFixed(1) + ' m'; } catch { t = '未保存'; }
   if (n !== depthSeq) return;
   $('depthLabel').textContent = live ? '現在地の水深' : '中心の水深';
   $('depth').textContent = t;
+  $('depth').style.fontSize = t.length > 6 ? '25px' : '';
 }
 const DIR = ['北', '北北東', '北東', '東北東', '東', '東南東', '南東', '南南東', '南', '南南西', '南西', '西南西', '西', '西北西', '北西', '北北西'];
 const dirName = d => DIR[Math.round(d / 22.5) % 16];
@@ -341,7 +384,7 @@ function showTarget() {
 $('targetOff').onclick = () => { target = null; showTarget(); };
 function openEdit(p) {
   editing = p;
-  const isNew = !p.id, where = `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`, deep = p.depth ? `　水深 ${p.depth} m` : '';
+  const isNew = !p.id, where = `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`, deep = p.depth ? `　水深 ${depthText(p)}` : '';
   $('editTitle').textContent = isNew ? 'ポイントを登録' : 'ポイント';
   $('pName').value = p.name;
   $('pNote').value = p.note || '';
@@ -351,10 +394,10 @@ function openEdit(p) {
   $('edit').showModal();
 }
 $('add').onclick = async () => {
-  const live = follow && pos, ll = live ? pos.ll : map.getCenter(), d = await depthAt(ll).catch(() => NaN);
+  const live = follow && pos, ll = live ? pos.ll : map.getCenter(), s = await sounding(ll).catch(() => null);
   openEdit({
     name: `ポイント${points.length + 1}`, note: '', lat: +ll.lat.toFixed(6), lng: +ll.lng.toFixed(6),
-    depth: d === d ? +d.toFixed(1) : null, t: Date.now(), from: live ? '現在地' : '画面中央の十字の位置'
+    depth: s && s.d, coarse: !!s && s.coarse, t: Date.now(), from: live ? '現在地' : '画面中央の十字の位置'
   });
 };
 $('editForm').onsubmit = async e => {
@@ -409,7 +452,7 @@ async function removeTrack(t) {
 async function listPoints() {
   const here = pos ? pos.ll : map.getCenter(), dist = p => here.distanceTo([p.lat, p.lng]);
   $('pointList').replaceChildren(...[...points].sort((a, b) => dist(a) - dist(b)).map(p =>
-    item(p.name, `${pos ? '現在地' : '画面中央'}から ${fmtDist(dist(p))}${p.depth ? `・水深 ${p.depth} m` : ''}`,
+    item(p.name, `${pos ? '現在地' : '画面中央'}から ${fmtDist(dist(p))}${p.depth ? `・水深 ${depthText(p)}` : ''}`,
       ['地図', () => { setFollow(false); $('points').close(); map.setView([p.lat, p.lng], Math.max(15, map.getZoom())); }],
       ['開く', () => openEdit(p)])));
   if (!points.length) $('pointList').append(empty('まだありません。地図の「登録」で追加できます。'));
@@ -441,8 +484,8 @@ async function fromGpx(text) {
   for (const w of all(doc, 'wpt')) {
     const a = at(w), name = txt(w, 'name').slice(0, 60) || 'ポイント';
     if (!a || points.some(p => p.name === name && p.lat === a[0] && p.lng === a[1])) continue;
-    const d = await depthAt(L.latLng(a)).catch(() => NaN);
-    await dbPut('points', { id: uid(), name, note: txt(w, 'desc') || txt(w, 'cmt'), lat: a[0], lng: a[1], depth: d === d ? +d.toFixed(1) : null, t: when(w) });
+    const s = await sounding(L.latLng(a)).catch(() => null);
+    await dbPut('points', { id: uid(), name, note: txt(w, 'desc') || txt(w, 'cmt'), lat: a[0], lng: a[1], depth: s && s.d, coarse: !!s && s.coarse, t: when(w) });
     np++;
   }
   for (const t of all(doc, 'trk')) {
@@ -482,7 +525,7 @@ $('gpxFile').onchange = async e => {
 
 /* ---------- 地図の保存 ---------- */
 let job = null, areas = [], shellOk = false; // shellOk: アプリ本体も端末に保存され、圏外で起動できる
-const ZMIN = 8, LIMIT = 20000;
+const ZMIN = 8, LIMIT = 20000, FULL = 4000; // FULL枚以下の範囲なら、水辺以外の細かい地図も保存する
 function tileRange(b, z) {
   const at = (lat, lng) => { const p = L.CRS.EPSG3857.latLngToPoint(L.latLng(lat, lng), z); return [Math.floor(p.x / 256), Math.floor(p.y / 256)]; };
   return [...at(b.n, b.w), ...at(b.s, b.e)];
@@ -494,14 +537,14 @@ function tilesIn(b, z) {
 }
 function upperCount(b, zmax, photo) {
   let n = 0;
-  for (let z = ZMIN; z <= zmax; z++) { const [x0, y0, x1, y1] = tileRange(b, z); n += (x1 - x0 + 1) * (y1 - y0 + 1) * (photo ? 3 : 2); }
+  for (let z = ZMIN; z <= zmax; z++) { const [x0, y0, x1, y1] = tileRange(b, z); n += (x1 - x0 + 1) * (y1 - y0 + 1) * (photo ? 2 : 1); }
   return n;
 }
 const viewBox = () => { const b = map.getBounds(); return { n: b.getNorth(), s: b.getSouth(), w: b.getWest(), e: b.getEast() }; };
 function estimate() {
   const n = upperCount(viewBox(), +$('zmax').value, $('withPhoto').checked), over = n > LIMIT;
   $('estimate').textContent = over ? '範囲が広すぎます。地図を拡大するか、「粗め」を選んでください。'
-    : `最大 約${n.toLocaleString()}枚。細かい地図は湖の周辺だけを保存するので、実際はこれより少なくなります。`;
+    : `最大 約${n.toLocaleString()}枚。${n > FULL ? '範囲が広いため、細かい地図は湖と詳しい沿岸図のある所だけを保存します。' : ''}`;
   $('dl').disabled = over || !!job;
 }
 // 湖沼図のある場所を粗い縮尺から順にたどり、細かい縮尺は湖の周辺だけを取得する
@@ -536,14 +579,17 @@ async function runSave(area) {
     let i = 0;
     await Promise.all(Array.from({ length: 4 }, async () => { while (i < list.length && !my.stop) await fn(list[i++]); }));
   };
+  const full = upperCount(area.b, area.zmax, area.photo) <= FULL;
   try {
+    await pool(tilesIn(area.b, SEA_Z), t => one(seaUrl(...t)));
     for (let z = ZMIN; z <= area.zmax && !my.stop; z++) {
       const all = tilesIn(area.b, z), next = new Set(), inLake = t => next.has(t.join('/'));
       if (z >= 11) {
         await pool(all.filter(t => !has || has.has((t[0] >> 1) + '/' + (t[1] >> 1))), async t => { if (await one(tileUrl(area.kind, z, ...t))) next.add(t.join('/')); });
         has = next;
       }
-      await pool(z <= 14 ? all : all.filter(inLake), async t => { for (const l of area.photo ? ['std', 'seamlessphoto'] : ['std']) await one(tileUrl(l, z, ...t)); });
+      await pool(z <= 14 || full ? all : all.filter(inLake), async t => { for (const l of area.photo ? ['std', 'seamlessphoto'] : ['std']) await one(tileUrl(l, z, ...t)); });
+      if (z >= CCM_MIN && z <= CCM_MAX) await pool(all.filter(t => inCov(z, ...t)), async t => { for (const l of ['ccm2', 'ccm1']) await one(tileUrl(l, z, ...t)); });
       if (z === 14 && area.kind === 'lakedata') await pool(all.filter(inLake), t => one(tileUrl('lakedepth', 14, ...t)));
       $('bar').value = (z - ZMIN + 1) / (area.zmax - ZMIN + 1);
     }
@@ -585,8 +631,8 @@ function savedPill() {
   $('shellWarn').hidden = shellOk;
 }
 $('dl').onclick = () => {
-  const sel = LAKES[$('lake').value] || nearestLake(map.getCenter());
-  runSave({ id: uid(), name: sel[0], kind, b: viewBox(), zmax: +$('zmax').value, photo: $('withPhoto').checked });
+  const v = $('lake').value, c = map.getCenter(), sel = v[0] === 's' ? SEAS[v.slice(1)] : LAKES[v];
+  runSave({ id: uid(), name: sel ? sel[0] : `北緯${c.lat.toFixed(2)} 東経${c.lng.toFixed(2)}`, kind, b: viewBox(), zmax: +$('zmax').value, photo: $('withPhoto').checked });
 };
 $('dlStop').onclick = () => { if (job) job.stop = true; };
 $('zmax').onchange = $('withPhoto').onchange = estimate;
@@ -619,7 +665,8 @@ document.querySelectorAll('[name=base]').forEach(r => {
   r.onchange = () => { opt.base = r.value; saveOpt(); setBase(); };
 });
 $('lakeOpacity').value = opt.lakeOpacity;
-$('lakeOpacity').oninput = e => { opt.lakeOpacity = +e.target.value; lakeLayer.setOpacity(opt.lakeOpacity); saveOpt(); };
+$('lakeOpacity').oninput = e => { opt.lakeOpacity = +e.target.value; lakeLayer.setOpacity(opt.lakeOpacity); if (ccmLayer) ccmLayer.setOpacity(opt.lakeOpacity); saveOpt(); };
+for (const k of ['sea', 'ccm']) { $(k + 'On').checked = opt[k]; $(k + 'On').onchange = e => { opt[k] = e.target.checked; saveOpt(); setSea(); }; }
 $('bandOn').checked = opt.bandOn;
 $('bandOn').onchange = e => { opt.bandOn = e.target.checked; saveOpt(); setBand(); };
 for (const k of ['bandMin', 'bandMax']) {
@@ -634,12 +681,14 @@ map.on('moveend', () => {
   const c = map.getCenter();
   pref('view', { lat: c.lat, lng: c.lng, z: map.getZoom() });
   setLake();
+  setOutline();
   savedPill();
   if (!follow) showDepth();
 });
-addEventListener('online', () => { baseLayer.redraw(); lakeLayer.redraw(); if (bandLayer) bandLayer.redraw(); showDepth(); });
+addEventListener('online', () => { baseLayer.redraw(); lakeLayer.redraw(); for (const l of [seaLayer, ccmLayer, bandLayer]) if (l) l.redraw(); showDepth(); });
 new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 setBase();
+setSea();
 setLake();
 setBand();
 showDepth();
