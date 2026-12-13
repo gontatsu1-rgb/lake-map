@@ -38,7 +38,12 @@ async function showImage(o) { // 切り取りと傾きを反映した画像を�
   if (!opt.img || !o.pts || o.pts.length < 2) return;
   const h = await store('tiles', 'readonly', s => s.get('overlay/' + o.id));
   if (!h) return;
-  const im = await readImage(h), f = fitImage(o.pts), [l, t, r, b] = o.crop;
+  const f = fitImage(o.pts), [l, t, r, b] = o.crop;
+  if (!f.angle && !(l + t + r + b)) { // そのまま置ける画像は、作り直さない
+    const [x0, y0] = f.at(0, 0), [x1, y1] = f.at(o.w, o.h), p = (x, y) => L.CRS.EPSG3857.pointToLatLng(L.point(x, y), MERC);
+    return placeImage(o, URL.createObjectURL(new Blob([h])), [p(x0, y1), p(x1, y0)]);
+  }
+  const im = await readImage(h);
   const x0 = Math.round(l * o.w), y0 = Math.round(t * o.h), w = Math.round((1 - l - r) * o.w), hh = Math.round((1 - t - b) * o.h);
   const C = Math.cos(f.angle), S = Math.sin(f.angle), cv = document.createElement('canvas');
   cv.width = Math.ceil(Math.abs(w * C) + Math.abs(hh * S));
@@ -49,9 +54,12 @@ async function showImage(o) { // 切り取りと傾きを反映した画像を�
   g.drawImage(im, x0, y0, w, hh, -w / 2, -hh / 2, w, hh);
   URL.revokeObjectURL(im.src);
   const c = f.at(x0 + w / 2, y0 + hh / 2), dx = cv.width / 2 * f.scale, dy = cv.height / 2 * f.scale;
-  const ll = (x, y) => L.CRS.EPSG3857.pointToLatLng(L.point(x, y), MERC), url = await toUrl(cv);
+  const ll = (x, y) => L.CRS.EPSG3857.pointToLatLng(L.point(x, y), MERC);
+  placeImage(o, await toUrl(cv), [ll(c[0] - dx, c[1] + dy), ll(c[0] + dx, c[1] - dy)]);
+}
+function placeImage(o, url, bounds) {
   if (imgLayers.has(o.id) || !overlays.includes(o)) return URL.revokeObjectURL(url);
-  const layer = L.imageOverlay(url, [ll(c[0] - dx, c[1] + dy), ll(c[0] + dx, c[1] - dy)], { pane: 'mine', opacity: opt.imgOpacity, interactive: false }).addTo(map);
+  const layer = L.imageOverlay(url, bounds, { pane: 'mine', opacity: opt.imgOpacity, interactive: false }).addTo(map);
   layer.url = url;
   imgLayers.set(o.id, layer);
 }
@@ -59,30 +67,60 @@ async function showImages() {
   for (const o of overlays) await showImage(o).catch(() => toast(`「${o.name}」を表示できません`));
 }
 function listImages() {
-  $('imgList').replaceChildren(...overlays.map(o => {
+  $('imgList').replaceChildren(...overlays.filter((o, i) => !o.set || overlays.findIndex(x => x.set === o.set) === i).map(o => {
     const ready = o.pts && o.pts.length > 1;
     return item(o.name, ready ? '位置合わせ済み' : '位置が決まっていません',
       ...ready ? [['地図', () => { $('layers').close(); gotoImage(o); }]] : [],
-      [ready ? '直す' : '合わせる', () => startAlign(o)], ['削除', () => removeImage(o), 'danger']);
+      ...o.set ? [] : [[ready ? '直す' : '合わせる', () => startAlign(o)]], ['削除', () => removeImage(o), 'danger']);
   }));
 }
+const sameSet = o => o.set ? overlays.filter(x => x.set === o.set) : [o]; // 取り込みファイルの画像は、まとめて扱う
 function gotoImage(o) {
   setFollow(false);
-  const l = imgLayers.get(o.id);
-  if (l) map.fitBounds(l.getBounds(), { animate: false }); else toast('「自分の画像を表示」をオンにしてください');
+  const b = L.latLngBounds([]);
+  for (const x of sameSet(o)) if (imgLayers.has(x.id)) b.extend(imgLayers.get(x.id).getBounds());
+  if (b.isValid()) map.fitBounds(b, { animate: false }); else toast('「自分の画像を表示」をオンにしてください');
 }
 async function removeImage(o) {
   if (!confirm(`「${o.name}」をこの端末から削除しますか？`)) return;
-  overlays = overlays.filter(x => x !== o);
-  await store('tiles', 'readwrite', s => { s.delete('overlay/' + o.id); s.put(overlays, 'overlays'); });
-  const l = imgLayers.get(o.id);
-  if (l) { l.remove(); URL.revokeObjectURL(l.url); imgLayers.delete(o.id); }
+  const gone = sameSet(o);
+  overlays = overlays.filter(x => !gone.includes(x));
+  await store('tiles', 'readwrite', s => { for (const x of gone) s.delete('overlay/' + x.id); s.put(overlays, 'overlays'); });
+  for (const { id } of gone) {
+    const l = imgLayers.get(id);
+    if (l) { l.remove(); URL.revokeObjectURL(l.url); imgLayers.delete(id); }
+  }
   listImages();
+}
+async function addSet(f) { // 位置合わせ済みの画像をまとめたファイル
+  let d;
+  try { d = JSON.parse(await f.text()); } catch { throw new Error('読み取れないファイルです'); }
+  const num = v => typeof v === 'number' && isFinite(v);
+  if (d?.type !== 'lake-map-images' || !Array.isArray(d.items) || !d.items.length || d.items.length > 100 || !d.items.every(i => num(i.w) && num(i.h) && typeof i.png === 'string' && Array.isArray(i.pts) && i.pts.length > 1 && i.pts.every(p => [p.x, p.y, p.lat, p.lng].every(num)))) throw new Error('このアプリの画像ファイルではありません');
+  const set = uid(), name = String(d.name || '取り込んだ画像').slice(0, 40), list = [], bufs = [];
+  for (const i of d.items) {
+    const buf = Uint8Array.from(atob(i.png), c => c.charCodeAt(0)).buffer;
+    URL.revokeObjectURL((await readImage(buf)).src);
+    list.push({ id: uid(), set, name, w: i.w, h: i.h, crop: [0, 0, 0, 0], pts: i.pts.map(({ x, y, lat, lng }) => ({ x, y, lat, lng })) });
+    bufs.push(buf);
+  }
+  // 同じ名前のものは入れ替える
+  const old = overlays.filter(o => o.set && o.name === name), next = [...overlays.filter(o => !old.includes(o)), ...list];
+  await store('tiles', 'readwrite', s => { old.forEach(o => s.delete('overlay/' + o.id)); list.forEach((o, k) => s.put(bufs[k], 'overlay/' + o.id)); s.put(next, 'overlays'); });
+  for (const { id } of old) { const l = imgLayers.get(id); if (l) { l.remove(); URL.revokeObjectURL(l.url); imgLayers.delete(id); } }
+  overlays = next;
+  opt.img = $('imgOn').checked = true;
+  pref('opt', opt);
+  await showImages();
+  $('layers').close();
+  gotoImage(list[0]);
+  toast(`「${name}」を取り込みました`);
 }
 async function addImages(files) {
   const added = [];
   for (const f of files) {
     try {
+      if (/\.json$/i.test(f.name)) { await addSet(f); continue; }
       let buf = await f.arrayBuffer();
       const im = await readImage(buf), k = Math.min(1, 3000 / Math.max(im.naturalWidth, im.naturalHeight));
       let w = im.naturalWidth, h = im.naturalHeight;
