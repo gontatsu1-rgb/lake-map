@@ -29,6 +29,7 @@
     <button id="rec" aria-pressed="false">航跡</button>
   </div>
   <div id="target" hidden><span id="targetText"></span><button id="targetOff" aria-label="目的地を解除">解除</button></div>
+  <div id="alignBar" hidden><p id="alignText"></p><div id="alignBtns" class="actions"></div></div>
   <div id="toast" role="status"></div>
 </main>
 <footer>
@@ -59,6 +60,14 @@
     <label class="row">昔の写真の濃さ <input id="oldOpacity" type="range" min="0" max="1" step="0.05"></label>
     <p class="note">津久井湖は1960年代、亀山湖は両方で、湖に沈む前の川筋や道が見えます。写真のない地域もあります。今の湖底は、土砂がたまるなどして変わっていることがあります。</p>
   </fieldset>
+  <fieldset><legend>自分の画像を重ねる</legend>
+    <label><input id="imgOn" type="checkbox"> 自分の画像を表示</label>
+    <label class="row">画像の濃さ <input id="imgOpacity" type="range" min="0.1" max="1" step="0.05"></label>
+    <ul id="imgList" class="list"></ul>
+    <div class="actions"><button id="imgAdd">画像を追加</button></div>
+    <input id="imgFile" type="file" accept="image/png,image/jpeg" multiple hidden>
+    <p class="note">画像はこの端末の中だけに保存し、他の端末や仲間とは共有しません。自分で作った画像や、使ってよい画像だけを入れてください。画像の数字は、水深の表示や色分けには反映されません。</p>
+  </fieldset>
   <fieldset><legend>海の図</legend>
     <label><input id="seaOn" type="checkbox"> 等深線（全国。東京湾・相模湾は詳細）</label>
     <label><input id="ccmOn" type="checkbox"> 詳しい沿岸図（一部の海岸）</label>
@@ -72,6 +81,24 @@
     <input id="bandMax" type="number" inputmode="decimal" min="0" step="0.5" aria-label="深い側"> m</div>
     <p class="note" id="bandNote"></p>
   </fieldset>
+</dialog>
+
+<dialog id="crop">
+  <h2 id="cropTitle"></h2>
+  <p>ボタンなど余分な所があれば、暗くして外してください。次の画像でも同じ範囲を使います。</p>
+  <canvas id="cropView"></canvas>
+  <label class="row">上 <input id="cropT" type="range" min="0" max="0.45" step="0.005"></label>
+  <label class="row">下 <input id="cropB" type="range" min="0" max="0.45" step="0.005"></label>
+  <label class="row">左 <input id="cropL" type="range" min="0" max="0.45" step="0.005"></label>
+  <label class="row">右 <input id="cropR" type="range" min="0" max="0.45" step="0.005"></label>
+  <div class="actions"><button id="cropGo" class="primary">次へ（目印を選ぶ）</button></div>
+</dialog>
+
+<dialog id="pick" class="full">
+  <h2 id="pickTitle"></h2>
+  <p id="pickMsg"></p>
+  <div class="pickbox"><div id="pickMap"></div><div class="cross" aria-hidden="true"></div></div>
+  <div class="actions"><button id="pickGo" class="primary">ここに決める</button></div>
 </dialog>
 
 <dialog id="points">
@@ -176,6 +203,7 @@
 <script src="vendor/qrcode.js"></script>
 <script src="config.js"></script>
 <script src="sync.js"></script>
+<script src="overlay.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

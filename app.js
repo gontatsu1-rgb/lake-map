@@ -209,10 +209,10 @@ const OLD = ['ort_old10', 'gazo1'], OLD_MIN = 10; // 昔の空中写真（1961�
 const view = pref('view') || { lat: 35.2075, lng: 139.0015, z: 13 };
 const map = L.map('map', { zoomControl: false, minZoom: 5, maxZoom: 19 }).setView([view.lat, view.lng], view.z);
 map.attributionControl.setPrefix(false).addAttribution('出典: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 地理院タイル</a>');
-for (const [n, z] of [['old', 230], ['ccm', 240], ['sea', 245], ['lake', 250], ['band', 260]]) map.createPane(n).style.zIndex = z;
+for (const [n, z] of [['old', 230], ['ccm', 240], ['sea', 245], ['lake', 250], ['mine', 255], ['band', 260]]) map.createPane(n).style.zIndex = z;
 L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
 
-const opt = Object.assign({ base: 'std', old: '', oldOpacity: .75, lakeOpacity: .85, sea: true, ccm: true, bandOn: false, bandMin: 5, bandMax: 10 }, pref('opt'));
+const opt = Object.assign({ base: 'std', old: '', oldOpacity: .75, img: true, imgOpacity: .7, lakeOpacity: .85, sea: true, ccm: true, bandOn: false, bandMin: 5, bandMax: 10 }, pref('opt'));
 let baseLayer, oldLayer, lakeLayer, bandLayer, seaLayer, ccmLayer, outline, kind;
 function setSea() {
   for (const l of [seaLayer, ccmLayer]) if (l) l.remove();
@@ -791,6 +791,7 @@ savedPill();
 loadPoints().catch(() => toast('端末内の保存領域を開けません。プライベートブラウズでは使えないことがあります。'));
 loadAreas().catch(() => {});
 initSync();
+initOverlay().catch(() => {});
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
   navigator.serviceWorker.ready.then(() => { shellOk = true; savedPill(); });

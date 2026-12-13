@@ -18,7 +18,7 @@ main{position:relative;flex:1;min-height:0}
 #map{position:absolute;inset:0;background:#dfe7e6;font:inherit}
 .leaflet-container .leaflet-control-attribution{font-size:12px}
 .leaflet-lake-pane.lake1{mix-blend-mode:multiply}
-#cross{position:absolute;left:50%;top:50%;width:34px;height:34px;margin:-17px;z-index:500;pointer-events:none;background:linear-gradient(var(--ink),var(--ink)) 50%/2px 100% no-repeat,linear-gradient(var(--ink),var(--ink)) 50%/100% 2px no-repeat;filter:drop-shadow(0 0 1.5px #fff) drop-shadow(0 0 1px #fff)}
+#cross,.cross{position:absolute;left:50%;top:50%;width:34px;height:34px;margin:-17px;z-index:500;pointer-events:none;background:linear-gradient(var(--ink),var(--ink)) 50%/2px 100% no-repeat,linear-gradient(var(--ink),var(--ink)) 50%/100% 2px no-repeat;filter:drop-shadow(0 0 1.5px #fff) drop-shadow(0 0 1px #fff)}
 .side{position:absolute;right:calc(env(safe-area-inset-right) + 10px);top:10px;z-index:600;display:flex;flex-direction:column;gap:8px}
 .side button{width:60px;min-height:50px;padding:0;font-size:15px;box-shadow:0 1px 4px #0005}
 .side #zin,.side #zout{font-size:24px}
@@ -92,3 +92,12 @@ button:disabled{opacity:.5}
 summary{min-height:48px;display:flex;align-items:center;font-weight:700;border-top:1px solid var(--line);margin-top:14px;cursor:pointer}
 summary::before{content:'＋';margin-right:8px}
 details[open] summary::before{content:'−'}
+#alignBar{position:absolute;left:calc(env(safe-area-inset-left) + 8px);right:calc(env(safe-area-inset-right) + 8px);bottom:8px;z-index:1100;background:var(--paper);border-radius:12px;padding:10px 12px;box-shadow:0 1px 6px #0007}
+#alignBar p{margin:0;font-weight:700}
+#alignBar .actions{margin-top:8px}
+#cropView{display:block;max-width:100%;max-height:42dvh;margin:8px auto}
+dialog.full{height:94dvh;max-height:94dvh;max-width:none;width:100%;margin:auto 0 0}
+dialog.full[open]{display:flex;flex-direction:column}
+.pickbox{position:relative;flex:1;min-height:0;border-radius:10px;overflow:hidden}
+#pickMap{position:absolute;inset:0;background:#33474d}
+.row{white-space:nowrap}
