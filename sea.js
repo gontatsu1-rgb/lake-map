@@ -68,13 +68,34 @@ function seaValue(g, px, py) {
   }
   return r;
 }
+function splineAt(start, step, m) { // 各位置で使う4点の先頭と重み
+  const at = new Int32Array(m), w = new Float64Array(m * 4);
+  for (let i = 0; i < m; i++) {
+    const u = start + i * step + 1.5, f = Math.min(257, Math.floor(u)), t = u - f, v = 1 - t;
+    at[i] = f - 1;
+    w.set([v * v * v / 6, (3 * t * t * t - 6 * t * t + 4) / 6, (3 * v * v * v - 6 * v * v + 4) / 6, t * t * t / 6], i * 4);
+  }
+  return { at, w };
+}
+// 重い描画は1枚ずつ順番に行い、間に画面の操作を受け付ける
+let lane = Promise.resolve();
+const inTurn = fn => { const p = lane.then(() => new Promise(r => setTimeout(r))).then(fn); lane = p.catch(() => {}); return p; };
 // 地図タイル c (縮尺8以上) を n 等分した格子点 (n+1)^2 の水深 v。海のデータがなければ null
 async function seaLattice(c, n) {
   const src = await bestSea(c.z, c.x, c.y);
   if (!src) return null;
   const g = src.g, k = 2 ** (c.z - src.z);
-  const s = 256 / k, x0 = (c.x % k) * s, y0 = (c.y % k) * s, out = new Float32Array((n + 1) * (n + 1));
-  for (let j = 0, o = 0; j <= n; j++) for (let i = 0; i <= n; i++, o++) out[o] = seaValue(g, x0 + i * s / n, y0 + j * s / n);
+  // seaValue と同じ補間を、横と縦に分けてまとめて計算する
+  const s = 256 / k, x0 = (c.x % k) * s, y0 = (c.y % k) * s, m = n + 1, out = new Float32Array(m * m);
+  const X = splineAt(x0, s / n, m), Y = splineAt(y0, s / n, m), r0 = Y.at[0], rows = Y.at[n] + 4 - r0, tmp = new Float32Array(rows * m);
+  for (let r = 0, o = 0; r < rows; r++) for (let i = 0, q = 0; i < m; i++, q += 4, o++) {
+    const t = (r0 + r) * SEA_W + X.at[i], w = X.w;
+    tmp[o] = w[q] * g[t] + w[q + 1] * g[t + 1] + w[q + 2] * g[t + 2] + w[q + 3] * g[t + 3];
+  }
+  for (let j = 0, o = 0; j < m; j++) {
+    const t = (Y.at[j] - r0) * m, q = j * 4, a = Y.w[q], b = Y.w[q + 1], d = Y.w[q + 2], e = Y.w[q + 3];
+    for (let i = 0; i < m; i++, o++) out[o] = a * tmp[t + i] + b * tmp[t + m + i] + d * tmp[t + 2 * m + i] + e * tmp[t + 3 * m + i];
+  }
   return { v: out, fine: src.z > SEA_Z };
 }
 async function seaDepthAt(ll) { // 数値 / NaN=海ではない / 例外=未保存かつ圏外
@@ -101,21 +122,27 @@ const FINE_LEVELS = {
 };
 const levelsFor = (z, fine) => fine ? FINE_LEVELS[Math.min(14, z)] : z < 10 ? LEVELS.far : z < 12 ? LEVELS.mid : LEVELS.near;
 const isMajor = (v, fine) => fine && v <= 50 ? v % 10 === 0 : v === 50 || v % 100 === 0;
-function contour(v, n, lv) { // マーチングスクエア法。線分 [x1,y1,x2,y2] を格子単位で返す
-  const out = [], w = n + 1;
+// マーチングスクエア法。格子を1回だけ走査し、深さごとの線分 [x1,y1,x2,y2,...] を格子単位で返す
+function contours(v, n, levels) {
+  const out = levels.map(() => []), w = n + 1, top = levels.length;
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const o = j * w + i, a = v[o], b = v[o + 1], c = v[o + w + 1], d = v[o + w];
-    const k = (a >= lv) | (b >= lv) << 1 | (c >= lv) << 2 | (d >= lv) << 3;
-    if (k === 0 || k === 15) continue;
-    const t = [i + (lv - a) / (b - a), j], r = [i + 1, j + (lv - b) / (c - b)], m = [i + (lv - d) / (c - d), j + 1], l = [i, j + (lv - a) / (d - a)];
-    const add = (p, q) => out.push([p[0], p[1], q[0], q[1]]);
-    if (k === 1 || k === 14) add(l, t);
-    else if (k === 2 || k === 13) add(t, r);
-    else if (k === 3 || k === 12) add(l, r);
-    else if (k === 4 || k === 11) add(r, m);
-    else if (k === 6 || k === 9) add(t, m);
-    else if (k === 7 || k === 8) add(l, m);
-    else if (k === 5) { add(l, t); add(r, m); } else { add(t, r); add(l, m); }
+    const lo = Math.min(a, b, c, d), hi = Math.max(a, b, c, d);
+    if (hi < levels[0] || lo >= levels[top - 1]) continue;
+    let q = 0, e = top; // lo より大きい最初の深さ
+    while (q < e) { const m = (q + e) >> 1; if (levels[m] > lo) e = m; else q = m + 1; }
+    for (; q < top && levels[q] <= hi; q++) {
+      const lv = levels[q], k = (a >= lv) | (b >= lv) << 1 | (c >= lv) << 2 | (d >= lv) << 3, s = out[q];
+      const tx = i + (lv - a) / (b - a), ry = j + (lv - b) / (c - b), mx = i + (lv - d) / (c - d), ly = j + (lv - a) / (d - a);
+      if (k === 1 || k === 14) s.push(i, ly, tx, j);
+      else if (k === 2 || k === 13) s.push(tx, j, i + 1, ry);
+      else if (k === 3 || k === 12) s.push(i, ly, i + 1, ry);
+      else if (k === 4 || k === 11) s.push(i + 1, ry, mx, j + 1);
+      else if (k === 6 || k === 9) s.push(tx, j, mx, j + 1);
+      else if (k === 7 || k === 8) s.push(i, ly, mx, j + 1);
+      else if (k === 5) s.push(i, ly, tx, j, i + 1, ry, mx, j + 1);
+      else if (k === 10) s.push(tx, j, i + 1, ry, i, ly, mx, j + 1);
+    }
   }
   return out;
 }
@@ -124,19 +151,20 @@ const SeaLayer = L.GridLayer.extend({
   async paint(cv, c) {
     if (opt.ccm && c.z >= CCM_MIN && await ccmExists(c)) return; // 詳しい図がある所では、粗い線を重ねない
     const n = c.z < 10 || (c.z > 10 && c.z < 15) ? 128 : 64, sea = await seaLattice(c, n);
-    if (!sea) return;
-    const { v, fine } = sea;
-    let lo = Infinity, hi = -Infinity;
-    for (const d of v) { if (d < lo) lo = d; if (d > hi) hi = d; }
+    if (sea) await inTurn(() => this.draw(cv, c, n, sea));
+  },
+  draw(cv, c, n, { v, fine }) {
+    const levels = levelsFor(c.z, fine), segs = contours(v, n, levels);
+    if (!segs.some(x => x.length)) return;
     const g = cv.getContext('2d'), s = 256 / n, lines = [], labels = [];
     g.scale(2, 2);
     g.lineCap = 'round';
-    for (const lv of levelsFor(c.z, fine)) {
-      if (lv <= lo || lv > hi) continue;
-      const seg = contour(v, n, lv), major = isMajor(lv, fine);
+    for (const [q, seg] of segs.entries()) {
+      if (!seg.length) continue;
+      const lv = levels[q], major = isMajor(lv, fine);
       lines.push({ lv, seg, major });
       g.beginPath();
-      for (const [a, b, p, q] of seg) { g.moveTo(a * s, b * s); g.lineTo(p * s, q * s); }
+      for (let i = 0; i < seg.length; i += 4) { g.moveTo(seg[i] * s, seg[i + 1] * s); g.lineTo(seg[i + 2] * s, seg[i + 3] * s); }
       g.strokeStyle = '#ffffff99';
       g.lineWidth = major ? 3.4 : 2.4;
       g.stroke();
@@ -147,8 +175,8 @@ const SeaLayer = L.GridLayer.extend({
     // 数字は線ごとに1か所、太い線を優先し、タイルの端と他の数字を避けて置く
     for (const { lv, seg } of lines.sort((a, b) => b.major - a.major)) {
       let best = null, bd = Infinity;
-      for (const [a, b, p, q] of seg) {
-        const x = (a + p) / 2 * s, y = (b + q) / 2 * s, d = Math.hypot(x - 128, y - 128);
+      for (let i = 0; i < seg.length; i += 4) {
+        const a = seg[i], b = seg[i + 1], p = seg[i + 2], q = seg[i + 3], x = (a + p) / 2 * s, y = (b + q) / 2 * s, d = Math.hypot(x - 128, y - 128);
         if (d < bd && x > 22 && x < 234 && y > 14 && y < 242 && !labels.some(t => Math.hypot(t.x - x, t.y - y) < 38)) {
           let r = Math.atan2(q - b, p - a);
           if (r > Math.PI / 2) r -= Math.PI; else if (r < -Math.PI / 2) r += Math.PI;

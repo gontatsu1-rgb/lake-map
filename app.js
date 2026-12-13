@@ -47,36 +47,71 @@ async function fetchTile(url) {
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return r.arrayBuffer();
 }
-async function getTile(url) {
+const recent = new Map(); // 最近使ったタイル。ズームで行き来しても読み直さない（「データなし」も覚える）
+function remember(url, b) {
+  recent.delete(url);
+  recent.set(url, b);
+  if (recent.size > 400) recent.delete(recent.keys().next().value);
+  return b;
+}
+async function localTile(url) { // 端末の中だけを探す。undefined=ない
+  if (recent.has(url)) return remember(url, recent.get(url));
   const hit = await store('tiles', 'readonly', s => s.get(url)).catch(() => null);
-  return hit ? hit.b : fetchTile(url);
+  return hit ? remember(url, hit.b) : undefined;
+}
+const loading = new Map();
+async function getTile(url) {
+  const b = await localTile(url);
+  if (b !== undefined) return b;
+  if (!loading.has(url)) loading.set(url, fetchTile(url).then(r => remember(url, r)).finally(() => loading.delete(url)));
+  return loading.get(url);
 }
 const toBitmap = buf => createImageBitmap(new Blob([buf]), { colorSpaceConversion: 'none' })
   .catch(() => createImageBitmap(new Blob([buf])));
 function tileCanvas(layer, c, done, size = 256) {
   const cv = L.DomUtil.create('canvas');
   cv.width = cv.height = size;
-  layer.paint(cv, c).then(() => done(null, cv), e => done(e, cv));
+  let shown = false;
+  const show = e => { if (!shown) { shown = true; done(e, cv); } };
+  layer.paint(cv, c, () => show(null)).then(() => show(null), show);
   return cv;
 }
 
 // 保存していない細かい縮尺は、粗い縮尺のタイルを拡大して埋める
-async function drawTile(ctx, name, c, zmin = 5) {
-  for (let up = Math.max(0, c.z - MAX_NATIVE[name]); up <= 7 && c.z - up >= zmin; up++) {
-    let buf;
-    try { buf = await getTile(tileUrl(name, c.z - up, c.x >> up, c.y >> up)); } catch { continue; }
-    if (!buf) return;
+async function drawTile(ctx, name, c, zmin = 5, early) {
+  let rough = false;
+  const put = async (buf, up) => {
     const bm = await toBitmap(buf), n = 2 ** up, s = 256 / n;
+    if (rough) ctx.clearRect(0, 0, 256, 256);
     ctx.drawImage(bm, (c.x % n) * s, (c.y % n) * s, s, s, 0, 0, 256, 256);
     bm.close();
+  };
+  const top = Math.max(0, c.z - MAX_NATIVE[name]), url = up => tileUrl(name, c.z - up, c.x >> up, c.y >> up);
+  if (early && await localTile(url(top)) === undefined) { // 通信を待つ間、端末にある粗い地図を先に出す
+    for (let up = top + 1; up <= top + 4 && c.z - up >= zmin; up++) {
+      const buf = await localTile(url(up));
+      if (buf === undefined) continue;
+      if (buf) { await put(buf, up); rough = true; early(); }
+      break;
+    }
+  }
+  for (let up = Math.max(0, c.z - MAX_NATIVE[name]); up <= 7 && c.z - up >= zmin; up++) {
+    let buf;
+    try { buf = await getTile(url(up)); } catch { continue; }
+    if (buf) return put(buf, up);
+    if (rough) ctx.clearRect(0, 0, 256, 256);
     return;
   }
 }
 const TileLayer = L.GridLayer.extend({
   initialize(name, o) { this.name = name; L.GridLayer.prototype.initialize.call(this, o); },
   createTile(c, done) { return tileCanvas(this, c, done); },
-  paint(cv, c) { return drawTile(cv.getContext('2d'), this.name, c); }
+  async paint(cv, c, early) {
+    if (this.options.near && !this.options.near(c)) return;
+    return drawTile(cv.getContext('2d'), this.name, c, 5, early);
+  }
 });
+L.GridLayer.mergeOptions({ updateWhenZooming: false }); // 指で拡大している途中の縮尺は読み込まない
 
 /* ---------- 水深（湖水深タイル: 縮尺14、RGB値から 0.01m 単位で復元） ---------- */
 const depthCache = new Map();
@@ -200,6 +235,10 @@ function setOld() {
 }
 const nearestLake = c => LAKES.reduce((a, l) => { const d = c.distanceTo([l[2], l[3]]); return d < a.d ? { d, l } : a; }, { d: Infinity }).l;
 const LAKE_REACH = { 12: 35000, 13: 15000, 14: 8000, 15: 5000, 16: 3000 }; // 湖の大きさの目安(m)
+const nearLake = c => { // 湖から離れた場所では、湖沼図を問い合わせない
+  const ll = L.CRS.EPSG3857.pointToLatLng(L.point((c.x + .5) * 256, (c.y + .5) * 256), c.z), half = 4e7 / 2 ** c.z;
+  return LAKES.some(l => Math.abs(l[2] - ll.lat) < 1 && ll.distanceTo([l[2], l[3]]) < LAKE_REACH[l[4]] + half);
+};
 function setLake() {
   const c = map.getCenter(), l = nearestLake(c), sel = LAKES[$('lake').value];
   if (c.distanceTo([l[2], l[3]]) < LAKE_REACH[l[4]]) {
@@ -216,7 +255,7 @@ function setLake() {
   kind = l[5];
   if (lakeLayer) lakeLayer.remove();
   map.getPane('lake').classList.toggle('lake1', kind === 'lake1'); // 古い湖沼図は白地なので下の地図に掛け合わせる
-  lakeLayer = new TileLayer(kind, { pane: 'lake', minZoom: 11, maxZoom: 19, opacity: opt.lakeOpacity }).addTo(map);
+  lakeLayer = new TileLayer(kind, { near: nearLake, pane: 'lake', minZoom: 11, maxZoom: 19, opacity: opt.lakeOpacity }).addTo(map);
 }
 function setBand() {
   if (bandLayer) bandLayer.remove();
