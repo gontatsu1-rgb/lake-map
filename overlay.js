@@ -4,6 +4,7 @@
    pts: [{x, y, lat, lng}] 画像上の位置(px)と地図上の位置の組。2組以上で位置が決まる */
 let overlays = [], imgMap = null, aligning = null;
 const imgLayers = new Map();
+const ownGrids = new Map(); // 取り込みファイルの水深。id → 0.2m単位の格子（0は水深なし）
 const saveOverlays = () => store('tiles', 'readwrite', s => s.put(overlays, 'overlays'));
 const MERC = 20; // 計算に使う縮尺
 
@@ -85,18 +86,55 @@ async function removeImage(o) {
   if (!confirm(`「${o.name}」をこの端末から削除しますか？`)) return;
   const gone = sameSet(o);
   overlays = overlays.filter(x => !gone.includes(x));
-  await store('tiles', 'readwrite', s => { for (const x of gone) s.delete('overlay/' + x.id); s.put(overlays, 'overlays'); });
+  await store('tiles', 'readwrite', s => { for (const x of gone) { s.delete('overlay/' + x.id); s.delete('overlay/' + x.id + '/d'); } s.put(overlays, 'overlays'); });
   for (const { id } of gone) {
+    ownGrids.delete(id);
     const l = imgLayers.get(id);
     if (l) { l.remove(); URL.revokeObjectURL(l.url); imgLayers.delete(id); }
   }
   listImages();
+  setLake();
+  showDepth();
+}
+// 取り込んだファイルの水深(m)。データがなければ NaN。値はおおよそで、ポイントには記録しない（共有で外へ出さないため）
+function ownDepthAt(ll) {
+  if (!opt.img) return NaN;
+  const p = L.CRS.EPSG3857.latLngToPoint(L.latLng(ll), MERC);
+  for (const o of overlays) {
+    const g = ownGrids.get(o.id);
+    if (!g) continue;
+    const { w, h, x0, y0, x1, y1, step } = o.grid, fx = (p.x - x0) / (x1 - x0) * w, fy = (p.y - y0) / (y1 - y0) * h;
+    if (!(fx >= 0 && fy >= 0 && fx < w && fy < h) || !g[Math.floor(fy) * w + Math.floor(fx)]) continue;
+    const i = Math.floor(fx - .5), j = Math.floor(fy - .5), a = fx - .5 - i, b = fy - .5 - j;
+    let s = 0, n = 0;
+    for (const [x, y, k] of [[i, j, (1 - a) * (1 - b)], [i + 1, j, a * (1 - b)], [i, j + 1, (1 - a) * b], [i + 1, j + 1, a * b]]) {
+      const v = x >= 0 && y >= 0 && x < w && y < h ? g[y * w + x] : 0;
+      if (v) { s += v * k; n += k; }
+    }
+    return s / n * step;
+  }
+  return NaN;
+}
+function readGrid(d) { // {w, h, step, pts, rle}。rle は値の列で、0 の後の1バイトは0が続く数
+  const num = v => typeof v === 'number' && isFinite(v), bad = new Error('水深のデータが正しくありません');
+  if (![d.w, d.h].every(v => Number.isInteger(v) && v > 0) || d.w * d.h > 8e6 || !num(d.step) || d.step <= 0 || typeof d.rle !== 'string' || !Array.isArray(d.pts) || d.pts.length !== 2 || !d.pts.every(p => [p.x, p.y, p.lat, p.lng].every(num))) throw bad;
+  const src = atob(d.rle), g = new Uint8Array(d.w * d.h);
+  let n = 0;
+  for (let i = 0; i < src.length; i++) {
+    const v = src.charCodeAt(i);
+    if (v) g[n++] = v; else n += src.charCodeAt(++i);
+  }
+  if (n !== g.length) throw bad;
+  const { at } = fitImage(d.pts), [x0, y0] = at(0, 0), [x1, y1] = at(d.w, d.h);
+  if (!(x1 > x0 && y1 > y0)) throw bad;
+  return { g, meta: { w: d.w, h: d.h, step: d.step, x0, y0, x1, y1 } };
 }
 async function addSet(f) { // 位置合わせ済みの画像をまとめたファイル
   let d;
   try { d = JSON.parse(await f.text()); } catch { throw new Error('読み取れないファイルです'); }
   const num = v => typeof v === 'number' && isFinite(v);
   if (d?.type !== 'lake-map-images' || !Array.isArray(d.items) || !d.items.length || d.items.length > 100 || !d.items.every(i => num(i.w) && num(i.h) && typeof i.png === 'string' && Array.isArray(i.pts) && i.pts.length > 1 && i.pts.every(p => [p.x, p.y, p.lat, p.lng].every(num)))) throw new Error('このアプリの画像ファイルではありません');
+  const grid = d.depth ? readGrid(d.depth) : null;
   const set = uid(), name = String(d.name || '取り込んだ画像').slice(0, 40), list = [], bufs = [];
   for (const i of d.items) {
     const buf = Uint8Array.from(atob(i.png), c => c.charCodeAt(0)).buffer;
@@ -104,16 +142,21 @@ async function addSet(f) { // 位置合わせ済みの画像をまとめたフ�
     list.push({ id: uid(), set, name, w: i.w, h: i.h, crop: [0, 0, 0, 0], pts: i.pts.map(({ x, y, lat, lng }) => ({ x, y, lat, lng })) });
     bufs.push(buf);
   }
+  if (grid) list[0].grid = grid.meta;
   // 同じ名前のものは入れ替える
   const old = overlays.filter(o => o.set && o.name === name), next = [...overlays.filter(o => !old.includes(o)), ...list];
-  await store('tiles', 'readwrite', s => { old.forEach(o => s.delete('overlay/' + o.id)); list.forEach((o, k) => s.put(bufs[k], 'overlay/' + o.id)); s.put(next, 'overlays'); });
+  await store('tiles', 'readwrite', s => { old.forEach(o => { s.delete('overlay/' + o.id); s.delete('overlay/' + o.id + '/d'); }); if (grid) s.put(grid.g.buffer, 'overlay/' + list[0].id + '/d'); list.forEach((o, k) => s.put(bufs[k], 'overlay/' + o.id)); s.put(next, 'overlays'); });
   for (const { id } of old) { const l = imgLayers.get(id); if (l) { l.remove(); URL.revokeObjectURL(l.url); imgLayers.delete(id); } }
+  old.forEach(o => ownGrids.delete(o.id));
+  if (grid) ownGrids.set(list[0].id, grid.g);
   overlays = next;
   opt.img = $('imgOn').checked = true;
   pref('opt', opt);
   await showImages();
   $('layers').close();
   gotoImage(list[0]);
+  setLake();
+  showDepth();
   toast(`「${name}」を取り込みました`);
 }
 async function addImages(files) {
@@ -224,7 +267,7 @@ function endAlign() {
 async function initOverlay() {
   $('imgOn').checked = opt.img;
   $('imgOpacity').value = opt.imgOpacity;
-  $('imgOn').onchange = e => { opt.img = e.target.checked; pref('opt', opt); showImages(); };
+  $('imgOn').onchange = e => { opt.img = e.target.checked; pref('opt', opt); showImages(); setLake(); showDepth(); };
   $('imgOpacity').oninput = e => { opt.imgOpacity = +e.target.value; pref('opt', opt); for (const l of imgLayers.values()) l.setOpacity(opt.imgOpacity); };
   $('imgAdd').onclick = () => $('imgFile').click();
   $('imgFile').onchange = async e => { const f = [...e.target.files]; e.target.value = ''; await addImages(f); };
@@ -244,6 +287,12 @@ async function initOverlay() {
   };
   $('pick').addEventListener('close', () => { if (!picked) endAlign(); picked = false; });
   overlays = await store('tiles', 'readonly', s => s.get('overlays')) || [];
+  for (const o of overlays) if (o.grid) {
+    const b = await store('tiles', 'readonly', s => s.get('overlay/' + o.id + '/d'));
+    if (b && b.byteLength === o.grid.w * o.grid.h) ownGrids.set(o.id, new Uint8Array(b));
+  }
+  setLake();
+  showDepth();
   listImages();
   await showImages();
 }

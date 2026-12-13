@@ -248,7 +248,7 @@ function setLake() {
     const d = SEAS.map(s => c.distanceTo([s[1], s[2]])), i = d.indexOf(Math.min(...d));
     $('lake').value = d[i] < 45000 ? 's' + i : '';
   }
-  $('bandNote').textContent = DAMS.includes(LAKES[$('lake').value]) ? 'この湖には水深データがないため、色分けと水深表示は使えません。'
+  $('bandNote').textContent = ownDepthAt(c) > 0 ? '水深は、取り込んだファイルのおおよその値です。この湖では色分けは使えません。' : DAMS.includes(LAKES[$('lake').value]) ? 'この湖には水深データがないため、色分けと水深表示は使えません。'
     : l[5] === 'lake1' ? '近くの湖には水深の数値データがないため、湖での色分けと水深表示は使えません。湖沼図の等深線をご覧ください。'
     : '湖は、地図をある程度拡大すると表示されます。海の色分けは大まかな目安です。';
   if (kind === l[5]) return;
@@ -287,8 +287,10 @@ $('zout').onclick = () => map.zoomOut();
 let pos = null, follow = false, depthSeq = 0;
 async function showDepth() {
   const n = ++depthSeq, live = follow && pos;
+  const ll = live ? pos.ll : map.getCenter(), own = ownDepthAt(ll);
   let t;
-  try { const s = await sounding(live ? pos.ll : map.getCenter()); t = !s ? '--' : s.coarse ? `約${s.d} m` : s.d.toFixed(1) + ' m'; } catch { t = '未保存'; }
+  if (own === own) t = `約${own.toFixed(1)} m`;
+  else try { const s = await sounding(ll); t = !s ? '--' : s.coarse ? `約${s.d} m` : s.d.toFixed(1) + ' m'; } catch { t = '未保存'; }
   if (n !== depthSeq) return;
   $('depthLabel').textContent = live ? '現在地の水深' : '中心の水深';
   $('depth').textContent = t;
