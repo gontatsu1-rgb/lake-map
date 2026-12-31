@@ -209,11 +209,16 @@ const OLD = ['ort_old10', 'gazo1'], OLD_MIN = 10; // 昔の空中写真（1961�
 const view = pref('view') || { lat: 35.2075, lng: 139.0015, z: 13 };
 const map = L.map('map', { zoomControl: false, minZoom: 5, maxZoom: 19 }).setView([view.lat, view.lng], view.z);
 map.attributionControl.setPrefix(false).addAttribution('出典: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 地理院タイル</a>');
-for (const [n, z] of [['old', 230], ['ccm', 240], ['sea', 245], ['lake', 250], ['mine', 255], ['band', 260]]) map.createPane(n).style.zIndex = z;
+for (const [n, z] of [['old', 230], ['ccm', 240], ['sea', 245], ['lake', 250], ['mine', 255], ['band', 260], ['label', 270]]) map.createPane(n).style.zIndex = z;
 L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
 
-const opt = Object.assign({ base: 'std', old: '', oldOpacity: .75, img: true, imgOpacity: .7, lakeOpacity: .85, sea: true, ccm: true, bandOn: false, bandMin: 5, bandMax: 10 }, pref('opt'));
-let baseLayer, oldLayer, lakeLayer, bandLayer, seaLayer, ccmLayer, outline, kind;
+const opt = Object.assign({ base: 'road', old: '', oldOpacity: .75, img: true, imgOpacity: .7, lakeOpacity: .85, sea: true, ccm: true, bandOn: false, bandMin: 5, bandMax: 10 }, pref('opt'));
+if (!opt.roadSeen) { // 道路地図を加えた版の初回だけ、地形図から切り替える
+  opt.roadSeen = true;
+  if (opt.base === 'std') opt.base = 'road';
+  pref('opt', opt);
+}
+let baseLayer, roadLabels, oldLayer, lakeLayer, bandLayer, seaLayer, ccmLayer, outline, kind;
 function setSea() {
   for (const l of [seaLayer, ccmLayer]) if (l) l.remove();
   seaLayer = opt.sea ? new SeaLayer({ pane: 'sea', minZoom: 8, maxZoom: 19, attribution: 'GEBCO, 内閣府' }).addTo(map) : null;
@@ -226,8 +231,10 @@ function setOutline() {
   if (!on && outline) { outline.remove(); outline = null; }
 }
 function setBase() {
-  if (baseLayer) baseLayer.remove();
-  baseLayer = new TileLayer(opt.base, { maxZoom: 19 }).addTo(map);
+  for (const l of [baseLayer, roadLabels]) if (l) l.remove();
+  const road = opt.base === 'road';
+  baseLayer = (road ? new RoadLayer({ maxZoom: 19, keepBuffer: 1 }) : new TileLayer(opt.base, { maxZoom: 19 })).addTo(map);
+  roadLabels = road ? new RoadLabels().addTo(map) : null;
 }
 function setOld() {
   if (oldLayer) oldLayer.remove();
@@ -595,6 +602,8 @@ function upperCount(b, zmax, photo) {
   for (let z = ZMIN; z <= zmax; z++) { const [x0, y0, x1, y1] = tileRange(b, z); n += (x1 - x0 + 1) * (y1 - y0 + 1) * (photo ? 2 : 1); }
   return n;
 }
+// 縮尺 z の地図タイルに対応する、道路地図のデータ。1枚が地図タイル4枚分
+const roadTiles = (list, z) => z - 1 > ROAD_MAX || z - 1 < ROAD_MIN ? [] : [...new Set(list.map(t => `${t[0] >> 1}/${t[1] >> 1}`))].map(k => roadUrl(z - 1, ...k.split('/')));
 // 範囲内の海の水深タイル（広域と、東京湾・相模湾の細かいもの）
 const seaTiles = b => [SEA_Z, 11, 13].flatMap(z => tilesIn(b, z).filter(t => z === SEA_Z || FINE[z].has(t.join('/'))).map(t => seaUrl(z, ...t)));
 // 詳しい沿岸図は1枚が重いので、枚数が収まる縮尺までにする（足りない分は拡大表示で補う）
@@ -616,7 +625,8 @@ function savePlan(b, zmax, photo, old) {
   const lake = lakeKm * 8 * 4 ** (zmax - 16), ccm = ccmPlan(b, zmax); // 縮尺16のタイルは約0.25km2。粗い縮尺と岸の端数を含めて約8枚/km2
   const n = Math.round((full ? all : upperCount(b, 14, photo) + lake * (photo ? 2 : 1)) + lake + ccm.n + seaTiles(b).length);
   const no = old ? OLD.length * (upperCount(b, full ? zmax : 14) - upperCount(b, OLD_MIN - 1)) : 0;
-  return { full, ccmZ: ccm.z, n: n + no, mb: Math.max(1, Math.round((n - ccm.n) * .045 + ccm.n * .1 + no * .055)), over: n + no > LIMIT };
+  const nr = Math.round((full ? upperCount(b, zmax) : upperCount(b, 14) + lake) * .3); // 道路地図のデータ。範囲の端の分を含めて約3割
+  return { full, ccmZ: ccm.z, n: n + no + nr, mb: Math.max(1, Math.round((n - ccm.n) * .045 + ccm.n * .1 + no * .055 + nr * .06)), over: n + no + nr > LIMIT };
 }
 const viewBox = () => { map.invalidateSize({ animate: false }); const b = map.getBounds(); return { n: b.getNorth(), s: b.getSouth(), w: b.getWest(), e: b.getEast() }; };
 function estimate() {
@@ -672,7 +682,9 @@ async function runSave(area) {
         await pool(all.filter(t => !has || has.has((t[0] >> 1) + '/' + (t[1] >> 1))), async t => { if (await one(tileUrl(area.kind, z, ...t))) next.add(t.join('/')); });
         has = next;
       }
-      await pool(z <= 14 || full ? all : all.filter(inLake), async t => { for (const l of ['std', ...area.photo ? ['seamlessphoto'] : [], ...area.old && z >= OLD_MIN ? OLD : []]) await one(tileUrl(l, z, ...t)); });
+      const land = z <= 14 || full ? all : all.filter(inLake);
+      await pool(roadTiles(land, z), one);
+      await pool(land, async t => { for (const l of ['std', ...area.photo ? ['seamlessphoto'] : [], ...area.old && z >= OLD_MIN ? OLD : []]) await one(tileUrl(l, z, ...t)); });
       if (z >= CCM_MIN && z <= ccmZ) await pool(all.filter(t => inCov(z, ...t)), async t => { for (const l of ['ccm2', 'ccm1']) await one(tileUrl(l, z, ...t)); });
       if (z === 14 && area.kind === 'lakedata') await pool(full ? all : all.filter(inLake), t => one(tileUrl('lakedepth', 14, ...t)));
       $('bar').value = (z - ZMIN + 1) / (area.zmax - ZMIN + 1);
@@ -699,10 +711,10 @@ async function removeArea(a) {
 async function loadAreas() {
   areas = await dbAll('areas');
   // 細かい等深線が加わる前に保存した海は、追加の保存を案内する
-  const old = a => a.complete && seaTiles(a.b).some(u => u.includes('/sea/1') && !a.urls.includes(u));
+  const lack = a => !a.complete ? '' : !a.urls.some(u => u.includes('_bvmap/')) ? '道路地図が未保存' : seaTiles(a.b).some(u => u.includes('/sea/1') && !a.urls.includes(u)) ? '細かい等深線が未保存' : '';
   $('areaList').replaceChildren(...areas.map(a =>
-    item(a.name, `${(a.bytes / 1e6).toFixed(1)} MB・${old(a) ? '細かい等深線が未保存' : a.complete ? '保存完了' : '途中まで'}${a.photo ? '・写真あり' : ''}${a.old ? '・昔の写真あり' : ''}`,
-      old(a) ? ['追加で保存', () => runSave(a)] : a.complete ? ['地図', () => { setFollow(false); $('offline').close(); map.fitBounds([[a.b.s, a.b.w], [a.b.n, a.b.e]]); }] : ['続きを保存', () => runSave(a)],
+    item(a.name, `${(a.bytes / 1e6).toFixed(1)} MB・${lack(a) || (a.complete ? '保存完了' : '途中まで')}${a.photo ? '・写真あり' : ''}${a.old ? '・昔の写真あり' : ''}`,
+      lack(a) ? ['追加で保存', () => runSave(a)] : a.complete ? ['地図', () => { setFollow(false); $('offline').close(); map.fitBounds([[a.b.s, a.b.w], [a.b.n, a.b.e]]); }] : ['続きを保存', () => runSave(a)],
       ['削除', () => removeArea(a), 'danger'])));
   if (!areas.length) $('areaList').append(empty('まだありません。'));
   savedPill();
@@ -781,7 +793,7 @@ map.on('moveend', () => {
   savedPill();
   if (!follow) showDepth();
 });
-addEventListener('online', () => { baseLayer.redraw(); lakeLayer.redraw(); for (const l of [oldLayer, seaLayer, ccmLayer, bandLayer]) if (l) l.redraw(); showDepth(); });
+addEventListener('online', () => { baseLayer.redraw(); lakeLayer.redraw(); if (roadLabels) roadLabels.redraw(); for (const l of [oldLayer, seaLayer, ccmLayer, bandLayer]) if (l) l.redraw(); showDepth(); });
 new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 setBase();
 setOld();
