@@ -54,7 +54,7 @@ function drawWx() {
     chip.innerHTML = `${p.ws[i] == null ? '' : windArrow(p.wd[i], p.ws[i], 30)}<span><b>${p.ws[i] == null ? '--' : dirName(p.wd[i])} ${num(p.ws[i], 1)} m/s</b><small>${num(p.temp[i])}℃ ${WX_NAME[p.code[i]] || ''}${Date.now() - p.at > 3 * HOUR ? `（${jst(p.at, { hour: 'numeric' })}取得）` : ''}</small></span>`;
   }
   $('wxBody').hidden = !opt.wx;
-  $('wxMsg').textContent = !opt.wx ? '' : !p ? (wxFail ? '予報を取得できませんでした。電波のある場所で「更新」を押してください。' : '予報を取得しています。')
+  $('wxMsg').textContent = !opt.wx ? (wantWind ? '風を表示するには、上の項目をオンにしてください。' : '') : !p ? (wxFail ? '予報を取得できませんでした。電波のある場所で「更新」を押してください。' : '予報を取得しています。')
     : `${jst(p.at, { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}に取得した、画面の中心付近の予報です。${wxFail ? '今は通信できないため、更新できません。' : ''}${i < 0 ? '期限が過ぎているため表示できません。' : ''}`;
   if (i < 0) { $('wxTable').innerHTML = ''; return; }
   if (!$('weather').open) return;
@@ -154,6 +154,10 @@ function showRain(i, force) {
 function stopPlay() { clearInterval(playTimer); playTimer = 0; }
 function drawBar() {
   const rain = opt.rainOn, wind = windOn();
+  $('windBtn').setAttribute('aria-pressed', wind);
+  $('rainBtn').setAttribute('aria-pressed', !!rain);
+  $('wxBar').classList.toggle('fold', !!opt.barFold);
+  $('wxFold').textContent = opt.barFold ? '開く' : 'たたむ';
   $('wxBar').hidden = !(rain || wind);
   if (!rain && !wind) return;
   const s = $('wxTime'), f = rainFrames[rainIdx];
@@ -174,6 +178,15 @@ function drawBar() {
   }
 }
 
+let wantWind = false;
+function setWindStyle(v) {
+  opt.wind = v;
+  if (v) opt.windLast = v;
+  saveOpt();
+  document.querySelectorAll('[name=wind]').forEach(r => { r.checked = r.value === v; });
+  windFailAt = 0;
+  loadWind(); drawBar();
+}
 function initWeather() {
   map.createPane('rain').style.zIndex = 262;
   map.createPane('flow').style.zIndex = 265;
@@ -186,14 +199,21 @@ function initWeather() {
     $(id).checked = !!opt[k];
     $(id).onchange = e => {
       opt[k] = e.target.checked; saveOpt(); stopPlay();
-      if (k === 'wx') { credit(); drawWx(); loadWx(); }
+      if (k === 'wx') { credit(); if (opt.wx && wantWind) setWindStyle(opt.windLast || 'flow'); wantWind = false; drawWx(); loadWx(); }
       if (k === 'rainOn') loadRain(); else { loadWind(); drawBar(); }
     };
   }
   document.querySelectorAll('[name=wind]').forEach(r => {
     r.checked = r.value === (opt.wind || '');
-    r.onchange = () => { opt.wind = r.value; saveOpt(); windFailAt = 0; loadWind(); drawBar(); };
+    r.onchange = () => setWindStyle(r.value);
   });
+  $('windBtn').onclick = () => {
+    if (!opt.wx) { wantWind = true; drawWx(); return openSheet('weather'); } // 位置の送信を断りなく始めない
+    setWindStyle(opt.wind ? '' : opt.windLast || 'flow');
+  };
+  $('weather').addEventListener('close', () => { wantWind = false; });
+  $('rainBtn').onclick = () => $('rainOn').click();
+  $('wxFold').onclick = () => { opt.barFold = !opt.barFold; saveOpt(); stopPlay(); drawBar(); };
   $('windKey').innerHTML = `<span>風速 m/s</span>${WIND_COLOR.map(([v, c], i) => `<span><i style="background:${c}"></i>${v < 1e9 ? `〜${v}` : `${WIND_COLOR[i - 1][0]}〜`}</span>`).join('')}`;
   $('wxReload').onclick = () => { windFailAt = 0; loadWx(true); };
   $('wx').onclick = () => { openSheet('weather'); drawWx(); };

@@ -30,9 +30,12 @@
   </div>
   <div id="target" hidden><span id="targetText"></span><button id="targetOff" aria-label="目的地を解除">解除</button></div>
   <div id="alignBar" hidden><p id="alignText"></p><div id="alignBtns" class="actions"></div></div>
-  <button id="wx" data-sheet="weather" aria-label="天気"></button>
+  <div id="wxBox">
+    <button id="wx" data-sheet="weather"></button>
+    <div><button id="windBtn" aria-pressed="false">風</button><button id="rainBtn" aria-pressed="false">雨雲</button></div>
+  </div>
   <div id="wxBar" hidden>
-    <div><b id="wxWhen"></b><button id="wxPlay">再生</button></div>
+    <div><b id="wxWhen"></b><span><button id="wxPlay">再生</button><button id="wxFold"></button></span></div>
     <input id="wxTime" type="range" min="0" max="12" step="1" aria-label="表示する時刻">
     <p id="windKey" hidden></p>
     <p id="windNote" hidden></p>
@@ -68,6 +71,7 @@
       <label><input type="radio" name="wind" value=""> なし</label>
       <label><input type="radio" name="wind" value="flow"> 流れ（動く線）</label>
       <label><input type="radio" name="wind" value="arrow"> 矢印と風速の数字</label>
+      <p class="note">地図の左上の「風」「雨雲」を押しても、表示と非表示を切り替えられます。</p>
       <p class="note">線は、約5km以上離れた地点の予報の間を計算で補ったもので、岬や山陰の細かな変化は表しません。流れは電池を多く使います。</p>
     </fieldset>
   </div>
