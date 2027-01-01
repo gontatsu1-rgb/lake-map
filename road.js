@@ -269,7 +269,7 @@ const RoadLabels = L.Layer.extend({
   paint(z, box, wx, tiles) {
     const m = this._map, found = new Map();
     for (const f of tiles) if (f) found.set(`${f.z}/${f.x}/${f.y}`, f);
-    const size = box.getSize(), dpr = Math.min(2, devicePixelRatio || 1, Math.max(1.25, Math.sqrt(3.2e6 / (size.x * size.y)))), cv = this.cv, ctx = cv.getContext('2d'), list = [];
+    const size = box.getSize(), dpr = Math.min(2, devicePixelRatio || 1), cv = this.cv, ctx = cv.getContext('2d'), list = [];
     cv.width = Math.round(size.x * dpr); cv.height = Math.round(size.y * dpr);
     cv.style.width = size.x + 'px'; cv.style.height = size.y + 'px';
     L.DomUtil.setPosition(cv, box.min.subtract(m.getPixelOrigin()).round());

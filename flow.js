@@ -16,7 +16,7 @@ const FlowLayer = L.Layer.extend({
   _clear() { this.cv.getContext('2d').clearRect(0, 0, this.cv.width, this.cv.height); },
   // 画面に合わせて置き直す。同じ縮尺なら線を途切れさせず、地図が動いた分だけずらす
   _place() {
-    const m = this._map, s = m.getSize(), z = m.getZoom(), o = m.project(m.getCenter(), z).subtract(s.divideBy(2)), r = Math.min(2, devicePixelRatio || 1, s.x * s.y > 6e5 ? 1.5 : 2); // 広い画面では少し粗くして軽くする
+    const m = this._map, s = m.getSize(), z = m.getZoom(), o = m.project(m.getCenter(), z).subtract(s.divideBy(2)), r = Math.min(2, devicePixelRatio || 1); // 画面と違う細かさにすると毎コマ拡大し直しになり、かえって重い
     if (this.cv.width !== Math.round(s.x * r) || this.cv.height !== Math.round(s.y * r)) {
       this.cv.width = Math.round(s.x * r); this.cv.height = Math.round(s.y * r);
       this.cv.style.width = s.x + 'px'; this.cv.style.height = s.y + 'px';
