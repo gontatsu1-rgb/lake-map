@@ -1,5 +1,5 @@
 // 風の流れ: 画面内の格子点の予報から間を補い、細い線を風下へ流す。weather.js から使う。
-const FLOW_CELL = 16, FLOW_TAIL = 42;
+const FLOW_CELL = 16, FLOW_TAIL = 36;
 const FlowLayer = L.Layer.extend({
   onAdd(m) {
     this.cv = L.DomUtil.create('canvas', '', m.getPane('flow'));
@@ -52,7 +52,7 @@ const FlowLayer = L.Layer.extend({
     const dt = Math.min(.1, (t - this.last) / 1000), t0 = performance.now();
     this.last = t;
     if (!this.any) { if (this.ps.length) { this.ps = []; this._clear(); } return; }
-    const want = Math.round(Math.min(480, this.w * this.h / 1300) * this.rate);
+    const want = Math.round(Math.min(800, this.w * this.h / 800) * this.rate);
     this.ps.length = Math.min(this.ps.length, want);
     while (this.ps.length < want) this.ps.push({ q: [], life: 0 });
     for (const p of this.ps) {
@@ -62,7 +62,7 @@ const FlowLayer = L.Layer.extend({
       p.life -= dt;
       if (u !== u) { p.life = 0; continue; }
       p.v = Math.hypot(u, v);
-      const g = Math.min(150, p.v < .3 ? 0 : 14 + 8 * p.v) / (p.v || 1) * dt; // 弱い風でも向きが見えるよう、少し下駄をはかせる
+      const g = Math.min(170, p.v < .3 ? 0 : 10 + 8 * p.v) / (p.v || 1) * dt; // 弱い風でも向きが見えるよう、少し下駄をはかせる
       p.q.push(x + u * g, y - v * g);
       if (p.q.length > FLOW_TAIL * 2) p.q.splice(0, 2);
     }
@@ -76,20 +76,20 @@ const FlowLayer = L.Layer.extend({
     g.setTransform(this.r, 0, 0, this.r, 0, 0);
     g.clearRect(0, 0, this.w, this.h);
     g.lineCap = 'round'; g.lineJoin = 'round';
-    const edge = new Path2D(), set = {};
+    // 尾から頭へ、4段階で濃くする白い線
+    const set = [0, 1, 2, 3].map(() => new Path2D());
     for (const p of this.ps) {
       const q = p.q, n = q.length / 2;
       if (n < 3) continue;
-      // 尾から頭へ、4段階で濃く太くする
-      const c = windColor(p.v), s = set[c] = set[c] || [0, 1, 2, 3].map(() => new Path2D());
       for (let a = 0; a < 4; a++) {
         const from = Math.floor((n - 1) * a / 4), to = Math.floor((n - 1) * (a + 1) / 4);
         if (to === from) continue;
-        for (const l of a > 1 ? [s[a], edge] : [s[a]]) { l.moveTo(q[from * 2], q[from * 2 + 1]); for (let i = from + 1; i <= to; i++) l.lineTo(q[i * 2], q[i * 2 + 1]); }
+        set[a].moveTo(q[from * 2], q[from * 2 + 1]);
+        for (let i = from + 1; i <= to; i++) set[a].lineTo(q[i * 2], q[i * 2 + 1]);
       }
     }
-    g.strokeStyle = '#fff'; g.globalAlpha = .6; g.lineWidth = 4; g.stroke(edge);
-    for (const c in set) { g.strokeStyle = c; set[c].forEach((l, a) => { g.globalAlpha = [.18, .4, .7, 1][a]; g.lineWidth = 1.2 + a * .35; g.stroke(l); }); }
+    g.strokeStyle = '#fff';
+    set.forEach((l, a) => { g.globalAlpha = [.15, .35, .6, .95][a]; g.lineWidth = 1 + a * .15; g.stroke(l); });
     g.globalAlpha = 1;
   }
 });

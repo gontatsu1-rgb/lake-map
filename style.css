@@ -103,8 +103,8 @@ dialog.full[open]{display:flex;flex-direction:column}
 .row{white-space:nowrap}
 #wxBox{position:absolute;left:calc(env(safe-area-inset-left) + 10px);top:10px;z-index:600;display:flex;flex-direction:column;align-items:flex-start;gap:8px;pointer-events:none}
 #wxBox button{pointer-events:auto;box-shadow:0 1px 4px #0005}
-#wxBox>div{display:flex;gap:8px}
-#wxBox>div button{width:60px;min-height:46px;padding:0;font-size:15px}
+#wxBtns{display:flex;gap:6px}
+#wxBtns button{width:54px;min-height:46px;padding:0;font-size:15px}
 #wxBox [aria-pressed=true]{background:var(--mid);color:#fff;border-color:var(--mid)}
 #wx{display:flex;align-items:center;gap:6px;padding:4px 12px 4px 8px;text-align:left;line-height:1.25}
 #wx b{display:block;font-size:15px;white-space:nowrap}
@@ -116,13 +116,13 @@ dialog.full[open]{display:flex;flex-direction:column}
 #wxPlay,#wxFold{min-height:44px;font-size:15px}
 #wxBar>div span{display:flex;gap:8px}
 #wxBar.fold{right:auto}
-#wxBar.fold>:not(div),#wxBar.fold #wxPlay{display:none}
+#wxBar.fold>:not(div:first-child),#wxBar.fold #wxPlay{display:none}
 #wxTime{display:block;width:100%;height:34px;margin:0}
 #rainKey{display:flex;align-items:center;gap:8px;margin:0;font-size:12px}
 #rainKey i{flex:1;height:8px;border-radius:4px;border:1px solid var(--line)}
 .windmark{text-align:center;line-height:1}
 .windmark svg,#wx svg{display:block;margin:auto;flex:none}
-.windmark b{font-size:14px;color:var(--ink);text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 3px #fff}
+.windmark b{font-size:14px;color:#fff;text-shadow:0 0 2px #222,0 0 3px #222,0 0 3px #222}
 #wxTable{overflow-x:auto;-webkit-overflow-scrolling:touch}
 #wxTable table{border-collapse:collapse;font-size:14px;line-height:1.3;font-variant-numeric:tabular-nums}
 #wxTable th{position:sticky;left:0;background:var(--paper);text-align:left;white-space:nowrap;padding:6px 8px 6px 0;font-size:13px;z-index:1}
@@ -137,8 +137,8 @@ dialog.full[open]{display:flex;flex-direction:column}
   #wxBox{flex-direction:row;right:calc(env(safe-area-inset-right) + 350px)}
   #wx,#wx span{min-width:0}
   #wx b,#wx small{overflow:hidden;text-overflow:ellipsis}
-  #wxBox>div{flex:none}
-  #wxBox>div button{width:52px}
+  #wxBtns{flex:none;gap:4px}
+  #wxBtns button{width:44px;font-size:14px}
   #wxBar{bottom:22px;padding:0 12px;max-width:none}
   #wxPlay,#wxFold{min-height:40px}
   #target{top:62px;padding-block:0}
@@ -149,7 +149,39 @@ dialog.full[open]{display:flex;flex-direction:column}
   #wxBar:not([hidden])~#toast{bottom:84px}
 }
 #windNote:empty{display:none}
-#windKey{display:flex;flex-wrap:wrap;gap:0 10px;margin:0;font-size:12px}
-#windKey span{white-space:nowrap}
-#windKey i{display:inline-block;width:12px;height:4px;border-radius:2px;margin-right:4px;vertical-align:middle}
 #wxBar.fold:not([hidden])~#toast{bottom:110px}
+#wxTable .spd{border-bottom:4px solid}
+#map.wxmode .leaflet-old-pane,#map.wxmode .leaflet-band-pane,#map.wxmode:not(.wxsea) :is(.leaflet-ccm-pane,.leaflet-sea-pane,.leaflet-lake-pane,.leaflet-mine-pane){display:none}
+#map.wxmode{background:#666}
+#fcKey{width:38px;border-radius:6px;overflow:hidden;box-shadow:0 1px 4px #0005;color:#fff;font-size:12px;font-weight:700;text-align:center;line-height:1.15}
+#fcKey small{display:block;background:#ffffffc9;color:var(--ink);font-size:11px;padding:3px 0}
+#fcKey div{background:var(--v)}
+#fcKey span{display:block;height:15px;line-height:15px;text-shadow:0 0 2px #000a}
+#wxBar.times:not(.fold){background:none;box-shadow:none;padding:0;max-width:640px;bottom:34px}
+#wxBar.times:not(.fold)>div:first-child{position:absolute;right:0;bottom:0;min-height:0}
+#wxBar.times:not(.fold) #wxFold{padding:0 8px;font-size:13px;width:62px;border:0;border-radius:8px}
+#wxBar.times:not(.fold) #wxWhen{display:none}
+#wxBar.times:not(.fold) #windNote{position:absolute;left:46px;bottom:100%;margin-bottom:6px;background:#ffffffe6;border-radius:6px;padding:2px 8px}
+#wxBar:not(.fold)>#fcTimes{display:block;min-height:0}
+#wxBar.fold>#fcTimes{display:none}
+#fcHours,#fcDays{display:flex;gap:1px;border-radius:8px;overflow:hidden}
+#fcDays{gap:4px;margin:5px 68px 0 0;overflow-x:auto;scrollbar-width:none;position:relative}
+#fcTimes button{flex:1 0 auto;min-width:0;min-height:44px;padding:0;border:0;border-radius:0;background:#ffffffdb;font-size:13px;font-weight:600;white-space:nowrap;letter-spacing:-.02em}
+#fcHours button{flex:1 1 0}
+#fcDays button{min-width:74px;border-radius:8px}
+#fcTimes button:disabled{opacity:1;color:#0c252d66}
+#fcTimes [aria-current]{background:#fff;color:#c4161c}
+@media(max-height:480px){
+  #fcKey{position:absolute;top:54px;left:0;width:300px;display:flex}
+  #fcKey small{padding:2px 6px;white-space:nowrap}
+  #fcKey small br{display:none}
+  #fcKey div{flex:1;display:flex;background:var(--h)}
+  #fcKey span{flex:1}
+  #target:not([hidden])~#wxBox #fcKey{display:none}
+  #wxBar.times:not(.fold){display:block;padding-right:68px;bottom:22px}
+  #wxBar.times:not(.fold)>#fcTimes{display:flex;gap:6px}
+  #fcHours{flex:3}#fcDays{flex:2;margin:0}
+  #fcTimes button{min-height:40px;font-size:12px}
+}
+#wx i{font-style:normal}
+@media(max-height:480px) and (max-width:760px){#wx i{display:none}#wx{padding:4px 8px 4px 4px;gap:2px}#wx b{font-size:14px}#wx small{font-size:11px}}

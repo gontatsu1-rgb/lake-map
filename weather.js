@@ -1,23 +1,22 @@
 // 風・気温・雨の予報(Open-Meteo)と、雨雲の動き(気象庁ナウキャスト)。
 // 予報の取得では見ている場所が外部へ送られるため、利用者が使うと選ぶまで通信しない。位置は約5km単位に丸める。
 const WX_API = 'https://api.open-meteo.com/v1/forecast', RAIN = 'https://www.jma.go.jp/bosai/jmatile/data/nowc/';
-const WX_FRESH = 30 * 60e3, WIND_FRESH = 60 * 60e3, RAIN_FRESH = 5 * 60e3, HOUR = 3600e3;
+const WX_FRESH = 30 * 60e3, FC_FRESH = 2 * 3600e3, SLOT = 3 * 3600e3, RAIN_FRESH = 5 * 60e3, HOUR = 3600e3;
 const WX_NAME = { 0: '快晴', 1: '晴れ', 2: '薄曇り', 3: '曇り', 45: '霧', 48: '霧', 51: '霧雨', 53: '霧雨', 55: '霧雨', 56: '霧雨', 57: '霧雨', 61: '小雨', 63: '雨', 65: '強い雨', 66: '冷たい雨', 67: '冷たい雨', 71: '小雪', 73: '雪', 75: '強い雪', 77: '雪', 80: 'にわか雨', 81: 'にわか雨', 82: '強い雨', 85: 'にわか雪', 86: 'にわか雪', 95: '雷雨', 96: '雷雨', 99: '雷雨' };
-const WIND_COLOR = [[3, '#3b7dd8'], [5, '#138a72'], [8, '#a87900'], [11, '#d35400'], [1e9, '#b3261e']];
-const windColor = v => WIND_COLOR.find(c => v < c[0])[1];
+const windColor = v => fcCss('wind', v);
 // 矢印は風が吹いていく向き
-const windArrow = (d, v, px) => `<svg width="${px}" height="${px}" viewBox="0 0 24 24" style="transform:rotate(${(d + 180) % 360}deg)" aria-hidden="true"><path d="M12 2 19 13H14.5V22H9.5V13H5Z" fill="${windColor(v)}" stroke="#fff" stroke-width="1.6" stroke-linejoin="round" paint-order="stroke"/></svg>`;
+const windArrow = (d, v, px, col = windColor(v)) => `<svg width="${px}" height="${px}" viewBox="0 0 24 24" style="transform:rotate(${(d + 180) % 360}deg)" aria-hidden="true"><path d="M12 2 19 13H14.5V22H9.5V13H5Z" fill="${col}" stroke="${col === '#fff' ? '#3a4046' : '#fff'}" stroke-width="1.6" stroke-linejoin="round" paint-order="stroke"/></svg>`;
 const jst = (t, o) => new Date(t).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', ...o });
 const jstTime = t => jst(t, { hour: 'numeric', minute: '2-digit' });
 const wxSnap = (v, s = .05) => +(Math.round(v / s) * s).toFixed(2);
 
 let wxPlaces = {}, wxSeq = 0, wxFail = false, wxJob = '', wxFailAt = 0, wxTimer = 0;
-const windPts = new Map();
-let windLayer = null, flowLayer = null, rainFrames = [], rainAt = 0, rainLayer = null, rainIdx = -1, rainSeq = 0, playTimer = 0, windHour = 0;
+const fcPts = new Map();
+let windLayer = null, flowLayer = null, fieldLayer = null, rainFrames = [], rainAt = 0, rainLayer = null, rainIdx = -1, rainSeq = 0, playTimer = 0, fcSel = 0;
 
 async function wxFetch(url) {
   const a = new AbortController(), t = setTimeout(() => a.abort(), 15000);
-  try { const r = await fetch(url, { signal: a.signal, referrerPolicy: 'no-referrer' }); if (!r.ok) throw Error(r.status); return await r.json(); } finally { clearTimeout(t); }
+  try { const r = await fetch(url, { signal: a.signal, referrerPolicy: 'no-referrer' }); if (!r.ok) throw Object.assign(Error(r.status), { busy: r.status === 429 }); return await r.json(); } finally { clearTimeout(t); }
 }
 const wxKey = () => { const c = map.getCenter().wrap(); return wxSnap(c.lat) + ',' + wxSnap(c.lng); };
 // 今の時刻を含む1時間の番号。予報の範囲外なら -1
@@ -51,10 +50,10 @@ function drawWx() {
   const p = opt.wx && wxPlaces[wxKey()], i = p ? wxIndex(p.t) : -1, chip = $('wx');
   if (i < 0) chip.innerHTML = `<b>天気</b>${opt.wx ? `<small>${wxFail ? '取得できません' : p ? '予報が古い' : '取得中'}</small>` : ''}`;
   else {
-    chip.innerHTML = `${p.ws[i] == null ? '' : windArrow(p.wd[i], p.ws[i], 30)}<span><b>${p.ws[i] == null ? '--' : dirName(p.wd[i])} ${num(p.ws[i], 1)} m/s</b><small>${num(p.temp[i])}℃ ${WX_NAME[p.code[i]] || ''}${Date.now() - p.at > 3 * HOUR ? `（${jst(p.at, { hour: 'numeric' })}取得）` : ''}</small></span>`;
+    chip.innerHTML = `${p.ws[i] == null ? '' : windArrow(p.wd[i], p.ws[i], 30)}<span><b><i>${p.ws[i] == null ? '--' : dirName(p.wd[i])} </i>${num(p.ws[i], 1)} m/s</b><small>${num(p.temp[i])}℃ ${WX_NAME[p.code[i]] || ''}${Date.now() - p.at > 3 * HOUR ? `（${jst(p.at, { hour: 'numeric' })}取得）` : ''}</small></span>`;
   }
   $('wxBody').hidden = !opt.wx;
-  $('wxMsg').textContent = !opt.wx ? (wantWind ? '風を表示するには、上の項目をオンにしてください。' : '') : !p ? (wxFail ? '予報を取得できませんでした。電波のある場所で「更新」を押してください。' : '予報を取得しています。')
+  $('wxMsg').textContent = !opt.wx ? (wantFc ? '予報を表示するには、上の項目をオンにしてください。' : '') : !p ? (wxFail ? '予報を取得できませんでした。電波のある場所で「更新」を押してください。' : '予報を取得しています。')
     : `${jst(p.at, { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}に取得した、画面の中心付近の予報です。${wxFail ? '今は通信できないため、更新できません。' : ''}${i < 0 ? '期限が過ぎているため表示できません。' : ''}`;
   if (i < 0) { $('wxTable').innerHTML = ''; return; }
   if (!$('weather').open) return;
@@ -63,60 +62,115 @@ function drawWx() {
   const row = (name, f) => `<tr><th scope="row">${name}</th>${cols.map(k => `<td>${f(k)}</td>`).join('')}</tr>`;
   const hr = k => +jst(p.t[k] * 1000, { hour: 'numeric', hourCycle: 'h23' }).replace(/\D/g, '');
   // 雨量・降水確率・突風は「その時刻までの1時間」の値なので、次の時刻の値をその時間帯に当てる
-  $('wxTable').innerHTML = `<table>${row('時刻', k => `${k === i || hr(k) === 0 ? `<i>${jst(p.t[k] * 1000, { month: 'numeric', day: 'numeric' })}</i>` : ''}${hr(k)}時`)}${row('天気', k => WX_NAME[p.code[k]] || '--')}${row('気温 ℃', k => num(p.temp[k]))}${row('雨 mm', k => p.rain[k + 1] > 0 ? `<b class="wet">${num(p.rain[k + 1], 1)}</b>` : num(p.rain[k + 1]))}${row('降水確率 %', k => num(p.prob[k + 1]))}${row('風向', k => p.wd[k] == null ? '--' : windArrow(p.wd[k], p.ws[k], 26) + `<br>${dirName(p.wd[k])}`)}${row('風速 m/s', k => p.ws[k] == null ? '--' : `<b style="color:${windColor(p.ws[k])}">${num(p.ws[k], 1)}</b>`)}${row('突風 m/s', k => num(p.wg[k + 1], 1))}</table>`;
+  $('wxTable').innerHTML = `<table>${row('時刻', k => `${k === i || hr(k) === 0 ? `<i>${jst(p.t[k] * 1000, { month: 'numeric', day: 'numeric' })}</i>` : ''}${hr(k)}時`)}${row('天気', k => WX_NAME[p.code[k]] || '--')}${row('気温 ℃', k => num(p.temp[k]))}${row('雨 mm', k => p.rain[k + 1] > 0 ? `<b class="wet">${num(p.rain[k + 1], 1)}</b>` : num(p.rain[k + 1]))}${row('降水確率 %', k => num(p.prob[k + 1]))}${row('風向', k => p.wd[k] == null ? '--' : windArrow(p.wd[k], p.ws[k], 26) + `<br>${dirName(p.wd[k])}`)}${row('風速 m/s', k => p.ws[k] == null ? '--' : `<b class="spd" style="border-color:${windColor(p.ws[k])}">${num(p.ws[k], 1)}</b>`)}${row('突風 m/s', k => num(p.wg[k + 1], 1))}</table>`;
 }
 
-/* ---------- 地図の風（矢印・流れ） ---------- */
-function windStep() {
-  const s = map.getSize(), gap = Math.max(76, Math.sqrt(s.x * s.y / 30)), px = 256 * 2 ** map.getZoom() / 360;
-  return [.05, .1, .15, .2, .3, .5, .7, 1, 1.5, 2, 3, 5].find(v => v * px >= gap) || 10;
+/* ---------- 予報レイヤ（風速・気温・降水量） ---------- */
+const wxMode = () => !!(opt.wx && opt.fc);
+function initFc() { // app.js が地図を描く前に呼ぶ。前の版の設定を引き継ぐ
+  if (opt.fc === undefined) { opt.fc = opt.wind ? 'wind' : ''; opt.arrow = opt.windLast === 'arrow'; opt.flow = !opt.arrow; }
+  for (const [k, v] of Object.entries({ flow: true, arrow: false, fcNum: false, fcSmooth: true, fcSea: false })) if (opt[k] === undefined) opt[k] = v;
+  try { localStorage.removeItem('windPts'); } catch { /* 使えない時は何もしない */ }
+  for (const [k, w] of pref('fcPts') || []) fcPts.set(k, w);
+  markMode();
 }
-const windKey = (la, lo, step) => (la * step).toFixed(2) + ',' + (lo * step).toFixed(2);
-// 流れは画面の端まで補うため、画面を囲む格子点まで使う
-function windGrid(step) {
-  const b = map.getBounds(), [f, c] = opt.wind === 'flow' ? [Math.floor, Math.ceil] : [Math.ceil, Math.floor], out = [];
-  for (let la = f(b.getSouth() / step); la <= c(b.getNorth() / step); la++)
-    for (let lo = f(b.getWest() / step); lo <= c(b.getEast() / step); lo++) out.push(windKey(la, lo, step));
-  return out.slice(0, 90);
+const markMode = () => { const c = $('map').classList; c.toggle('wxmode', wxMode()); c.toggle('wxsea', !!opt.fcSea); };
+function fcStepDeg() {
+  const s = map.getSize(), gap = Math.max(54, Math.sqrt(s.x * s.y / 55)), px = 256 * 2 ** map.getZoom() / 360;
+  return [.05, .1, .15, .2, .25, .3, .4, .5, .75, 1, 1.5, 2, 3, 5].find(v => v * px >= gap) || 10;
 }
-const windOn = () => !!(opt.wx && opt.wind);
-let windFailAt = 0, windJob = '';
-async function loadWind() {
-  drawWind();
-  if (!windOn() || Date.now() - windFailAt < 60e3) return;
-  const now = Date.now(), need = windGrid(windStep()).filter(k => !windPts.has(k) || now - windPts.get(k).at > WIND_FRESH);
-  const job = need.join('|');
-  if (!need.length || job === windJob) return;
-  windJob = job;
+const fcKey = (la, lo, step) => (la * step).toFixed(2) + ',' + (lo * step).toFixed(2);
+function fcGrid(step, ring) { // 面をなめらかにつなぐため、画面の1つ外側の点まで使う
+  const b = map.getBounds(), out = [];
+  for (let la = Math.floor(b.getSouth() / step) - ring; la <= Math.ceil(b.getNorth() / step) + ring; la++)
+    for (let lo = Math.floor(b.getWest() / step) - ring; lo <= Math.ceil(b.getEast() / step) + ring; lo++) out.push([la, lo]);
+  return out;
+}
+let fcFailAt = 0, fcJob = '', fcBusy = false, fcRetry = 0;
+async function loadFc() {
+  drawFc();
+  if (!wxMode() || Date.now() - fcFailAt < 60e3) return;
+  const now = Date.now(), step = fcStepDeg(), need = fcGrid(step, 1).map(p => fcKey(...p, step)).filter(k => !fcPts.has(k) || now - fcPts.get(k).at > FC_FRESH).slice(0, 260), job = need.join('|');
+  if (!need.length || job === fcJob) return;
+  fcJob = job;
   try {
     const ll = need.map(k => k.split(','));
-    const j = [].concat(await wxFetch(`${WX_API}?latitude=${ll.map(p => p[0])}&longitude=${ll.map(p => p[1])}&hourly=wind_speed_10m,wind_direction_10m&wind_speed_unit=ms&timeformat=unixtime&timezone=Asia%2FTokyo&forecast_days=3&cell_selection=nearest`));
-    j.forEach((r, i) => { windPts.delete(need[i]); windPts.set(need[i], { at: now, t: r.hourly.time, ws: r.hourly.wind_speed_10m, wd: r.hourly.wind_direction_10m }); });
-    pref('windPts', [...windPts].slice(-120)); // 圏外で直前の範囲を見られるように残す
-    windFailAt = 0;
-  } catch { windFailAt = Date.now(); }
-  if (windJob === job) windJob = '';
-  drawWind();
+    const j = [].concat(await wxFetch(`${WX_API}?latitude=${ll.map(p => p[0])}&longitude=${ll.map(p => p[1])}&hourly=wind_speed_10m,wind_direction_10m,temperature_2m,precipitation&temporal_resolution=hourly_3&wind_speed_unit=ms&timeformat=unixtime&timezone=Asia%2FTokyo&forecast_days=7&cell_selection=nearest`));
+    j.forEach(({ hourly: h }, i) => { fcPts.delete(need[i]); fcPts.set(need[i], { at: now, t0: h.time[0], ws: h.wind_speed_10m, wd: h.wind_direction_10m, tp: h.temperature_2m, pr: h.precipitation }); });
+    while (fcPts.size > 1500) fcPts.delete(fcPts.keys().next().value);
+    pref('fcPts', [...fcPts].slice(-260)); // 圏外で直前の範囲を見られるように残す
+    fcFailAt = 0;
+    fcBusy = false;
+  } catch (e) { fcFailAt = Date.now(); fcBusy = !!e.busy; clearTimeout(fcRetry); if (fcBusy) fcRetry = setTimeout(loadFc, 62e3); } // 取り過ぎの時は、1分待って取り直す
+  if (fcJob === job) fcJob = '';
+  drawFc();
 }
-const shownTime = () => opt.rainOn && rainFrames[rainIdx] ? rainFrames[rainIdx].t : Date.now() + windHour * HOUR;
-function windAt(key, at) {
-  const w = windPts.get(key), i = w ? wxIndex(w.t, at) : -1;
-  return i < 0 || w.ws[i] == null || w.wd[i] == null ? null : { v: w.ws[i], d: w.wd[i], at: w.at };
+const shownTime = () => opt.rainOn && rainFrames[rainIdx] ? rainFrames[rainIdx].t : Math.max(fcSel, Date.now());
+function fcAt(key, kind, at) { // 降水量は「その時刻までの3時間」の値なので、次の値をその時間帯に当てる
+  const w = fcPts.get(key), i = w ? Math.floor((at - w.t0 * 1000) / SLOT) : -1;
+  if (i < 0 || i >= w.ws.length) return NaN;
+  const v = kind === 'wind' ? w.ws[i] : kind === 'dir' ? w.wd[i] : kind === 'temp' ? w.tp[i] : w.pr[i + 1];
+  return v == null ? NaN : v;
 }
-function drawWind() {
+function drawFc() {
   if (windLayer) { windLayer.remove(); windLayer = null; }
-  if (flowLayer && !(windOn() && opt.wind === 'flow')) { flowLayer.remove(); flowLayer = null; }
-  if (!windOn()) return;
-  const at = shownTime(), step = windStep(), pts = windGrid(step), got = pts.map(k => [k, windAt(k, at)]).filter(p => p[1]);
-  if (opt.wind === 'flow') {
-    if (!flowLayer) flowLayer = new FlowLayer().addTo(map);
-    flowLayer.setWind(step, (la, lo) => { const w = windAt(windKey(la, lo, step), at), r = w && w.d * Math.PI / 180; return w && [-w.v * Math.sin(r), -w.v * Math.cos(r)]; });
-  } else {
-    windLayer = L.layerGroup(got.map(([k, w]) => L.marker(k.split(',').map(Number), { pane: 'wind', interactive: false, keyboard: false, icon: L.divIcon({ className: 'windmark', iconSize: [44, 50], html: `${windArrow(w.d, w.v, 32)}<b>${Math.round(w.v)}</b>` }) }))).addTo(map);
+  const on = wxMode(), k = opt.fc, flow = on && k === 'wind' && opt.flow;
+  if (flowLayer && !flow) { flowLayer.remove(); flowLayer = null; }
+  drawKey();
+  if (!on || opt.rainOn) { if (fieldLayer) { fieldLayer.remove(); fieldLayer = null; } } // 雨雲と重ねる時は、色が混ざらないよう面を消す
+  if (!on) return;
+  const at = shownTime(), step = fcStepDeg();
+  if (!opt.rainOn) {
+    const cv = document.createElement('canvas'), b = paintField(cv, k, step, (la, lo) => fcAt(fcKey(la, lo, step), k, at), opt.fcSmooth), old = fieldLayer;
+    fieldLayer = b ? L.svgOverlay(cv, b, { pane: 'field', opacity: FC_ALPHA, interactive: false }).addTo(map) : null;
+    if (old) old.remove();
   }
-  const old = got.length ? Math.min(...got.map(p => p[1].at)) : 0;
-  $('windNote').textContent = !pts.length ? '矢印は、縮小すると表示されます。' : !got.length ? (windFailAt ? 'この範囲の風を取得できません（電波が必要です）' : '風の予報を取得しています。')
-    : Date.now() - old > 2 * HOUR ? `${jst(old, { month: 'numeric', day: 'numeric', hour: 'numeric' })}に取得した予報です。` : '';
+  if (flow) {
+    if (!flowLayer) flowLayer = new FlowLayer().addTo(map);
+    flowLayer.setWind(step, (la, lo) => { const q = fcKey(la, lo, step), v = fcAt(q, 'wind', at), r = fcAt(q, 'dir', at) * Math.PI / 180; return v === v && r === r ? [-v * Math.sin(r), -v * Math.cos(r)] : null; });
+  }
+  if (k === 'wind' ? opt.arrow : opt.fcNum) {
+    const px = 256 * 2 ** map.getZoom() / 360 * step, skip = Math.max(1, Math.ceil(62 / px)), ms = [];
+    for (const [la, lo] of fcGrid(step, 0)) {
+      if (la % skip || lo % skip) continue;
+      const q = fcKey(la, lo, step), v = fcAt(q, k, at), d = fcAt(q, 'dir', at);
+      if (v !== v || (k === 'wind' && d !== d)) continue;
+      const html = k === 'wind' ? `${windArrow(d, v, 26, '#fff')}<b>${Math.round(v)}</b>` : `<b>${k === 'rain' ? (v < .1 ? '' : v.toFixed(v < 10 ? 1 : 0)) : Math.round(v)}</b>`;
+      ms.push(L.marker([la * step, lo * step], { pane: 'wind', interactive: false, keyboard: false, icon: L.divIcon({ className: 'windmark', iconSize: [44, k === 'wind' ? 42 : 18], html }) }));
+    }
+    windLayer = L.layerGroup(ms).addTo(map);
+  }
+  const got = fcGrid(step, 0).map(p => fcPts.get(fcKey(...p, step))).filter(Boolean), old = got.length ? Math.min(...got.map(p => p.at)) : 0;
+  $('windNote').textContent = !got.length ? (fcBusy ? '続けて取得したため、1分ほど待って取り直します' : fcFailAt ? 'この範囲の予報を取得できません（電波が必要です）' : '予報を取得しています') : Date.now() - old > 4 * HOUR ? `${jst(old, { month: 'numeric', day: 'numeric', hour: 'numeric' })}に取得した予報です` : '';
+}
+function drawKey() { // 左の色見本
+  const el = $('fcKey'), on = wxMode() && !opt.rainOn;
+  el.hidden = !on;
+  if (!on) return;
+  const room = ($('fcTimes').offsetHeight ? $('fcTimes').getBoundingClientRect().top : $('map').getBoundingClientRect().bottom - 110) - el.getBoundingClientRect().top - 34, tall = innerHeight > 480;
+  const f = FC[opt.fc], fit = tall ? Math.floor(room / 15) : 99; // 置ける高さに合わせて目盛りを間引く
+  const t = f.ticks.length <= fit ? f.ticks : f.ticks.filter((v, i) => i % 2 === (f.ticks.length - 1) % 2);
+  const c = t.map(v => fcCss(opt.fc, v)), n = t.length;
+  const grad = d => `linear-gradient(${d},${c.map((x, i) => opt.fcSmooth ? `${x} ${((i + .5) / n * 100).toFixed(1)}%` : `${x} ${(i / n * 100).toFixed(1)}% ${((i + 1) / n * 100).toFixed(1)}%`).join(',')})`;
+  el.innerHTML = `<small>${f.unit.replace('/3h', '<br>/3h')}</small><div style="--v:${grad('to bottom')};--h:${grad('to right')}">${t.map(v => `<span>${v}</span>`).join('')}</div>`;
+}
+// 下の時刻と日付
+const slotOf = t => Math.floor((t + 9 * HOUR) / SLOT) * SLOT - 9 * HOUR; // 日本時間の3時間区切り
+function setSlot(t) {
+  const now = slotOf(Date.now()), day0 = slotOf(Date.now() - (Date.now() + 9 * HOUR) % (24 * HOUR));
+  t = Math.max(now, Math.min(day0 + 7 * 24 * HOUR - (opt.fc === 'rain' ? 2 : 1) * SLOT, t));
+  fcSel = t === now ? 0 : t;
+  drawFc(); drawBar();
+}
+function drawTimes() {
+  const now = slotOf(Date.now()), sel = slotOf(Math.max(fcSel, Date.now())), day = t => t - (t + 9 * HOUR) % (24 * HOUR), d0 = day(now), ds = day(sel);
+  const btn = (t, txt, on, off) => `<button data-t="${t}"${on ? ' aria-current="true"' : ''}${off ? ' disabled' : ''}>${txt}</button>`;
+  $('fcHours').innerHTML = btn(sel - SLOT, '−3h', 0, sel <= now) + [0, 1, 2, 3, 4, 5, 6, 7].map(i => btn(ds + i * SLOT, `${i * 3}時`, ds + i * SLOT === sel, ds + i * SLOT < now)).join('') + btn(sel + SLOT, '+3h', 0, sel + SLOT >= d0 + 7 * 24 * HOUR);
+  const days = $('fcDays'), x = days.scrollLeft;
+  days.innerHTML = [0, 1, 2, 3, 4, 5, 6].map(i => { const t = d0 + i * 24 * HOUR; return btn(t + (sel - ds), jst(t, { month: 'numeric', day: 'numeric', weekday: 'short' }), t === ds); }).join('');
+  days.scrollLeft = x;
+  const cur = days.querySelector('[aria-current]');
+  if (cur && (cur.offsetLeft < days.scrollLeft || cur.offsetLeft + cur.offsetWidth > days.scrollLeft + days.clientWidth)) days.scrollLeft = cur.offsetLeft - 8;
 }
 
 /* ---------- 雨雲レーダー ---------- */
@@ -125,7 +179,7 @@ const RainLayer = L.TileLayer.extend({ _clampZoom: z => Math.max(4, Math.min(10,
 const rainTime = s => Date.UTC(+s.slice(0, 4), s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12));
 let rainFail = false;
 async function loadRain() {
-  if (!opt.rainOn) { stopPlay(); if (rainLayer) { rainLayer.remove(); rainLayer = null; } rainFrames = []; rainAt = 0; rainIdx = -1; return drawBar(); }
+  if (!opt.rainOn) { stopPlay(); if (rainLayer) { rainLayer.remove(); rainLayer = null; } rainFrames = []; rainAt = 0; rainIdx = -1; drawFc(); return drawBar(); }
   if (Date.now() - rainAt < RAIN_FRESH && rainFrames.length) return;
   const n = ++rainSeq;
   drawBar();
@@ -149,75 +203,84 @@ function showRain(i, force) {
   const drop = () => { if (old) old.remove(); };
   l.once('load', drop); setTimeout(drop, 1500);
   l.addTo(map);
-  drawBar(); drawWind();
+  drawBar(); drawFc();
 }
 function stopPlay() { clearInterval(playTimer); playTimer = 0; }
 function drawBar() {
-  const rain = opt.rainOn, wind = windOn();
-  $('windBtn').setAttribute('aria-pressed', wind);
+  const rain = opt.rainOn, fc = wxMode(), times = fc && !rain;
+  for (const b of document.querySelectorAll('#wxBtns [data-fc]')) b.setAttribute('aria-pressed', fc && opt.fc === b.dataset.fc);
   $('rainBtn').setAttribute('aria-pressed', !!rain);
-  $('wxBar').classList.toggle('fold', !!opt.barFold);
+  const bar = $('wxBar');
+  bar.hidden = !(rain || fc);
+  bar.classList.toggle('fold', !!opt.barFold);
+  bar.classList.toggle('times', times);
   $('wxFold').textContent = opt.barFold ? '開く' : 'たたむ';
-  $('wxBar').hidden = !(rain || wind);
-  if (!rain && !wind) return;
+  if (!rain && !fc) return;
   const s = $('wxTime'), f = rainFrames[rainIdx];
-  s.disabled = rain && !f;
-  $('wxPlay').hidden = !rain;
-  $('wxPlay').disabled = !f;
-  $('wxPlay').textContent = playTimer ? '停止' : '再生';
-  $('rainKey').hidden = !rain;
-  $('windNote').hidden = $('windKey').hidden = !wind;
-  s.min = 0;
+  s.hidden = $('wxPlay').hidden = $('rainKey').hidden = !rain;
+  $('fcTimes').hidden = !times;
+  $('windNote').hidden = !fc;
   if (rain) {
+    s.disabled = $('wxPlay').disabled = !f;
+    $('wxPlay').textContent = playTimer ? '停止' : '再生';
     s.max = Math.max(1, rainFrames.length - 1); s.value = Math.max(0, rainIdx);
     const m = f ? Math.round((f.t - f.now) / 60e3) : 0;
     $('wxWhen').textContent = !f ? (rainFail ? '雨雲を取得できません（電波が必要です）' : '雨雲を取得しています') : `雨雲 ${jstTime(f.t)}${m > 0 ? `（${m}分後の予測）` : m < 0 ? `（${-m}分前）` : Date.now() - f.t > 20 * 60e3 ? '（更新できていません）' : '（最新）'}`;
   } else {
-    s.max = 47; s.value = windHour;
-    $('wxWhen').textContent = `風の予報 ${windHour ? jst(shownTime(), { month: 'numeric', day: 'numeric', hour: 'numeric' }) : '今'}`;
+    $('wxWhen').textContent = `${FC[opt.fc].name} ${jst(slotOf(shownTime()), { month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric' })}`;
+    drawTimes();
   }
 }
 
-let wantWind = false;
-function setWindStyle(v) {
-  opt.wind = v;
-  if (v) opt.windLast = v;
-  saveOpt();
-  document.querySelectorAll('[name=wind]').forEach(r => { r.checked = r.value === v; });
-  windFailAt = 0;
-  loadWind(); drawBar();
+let wantFc = '';
+function setFc(k) { // '' で消す
+  const was = wxMode();
+  fcBusy = false;
+  opt.fc = k;
+  if (k) opt.fcLast = k;
+  if (opt.rainOn && (k === 'temp' || k === 'rain')) { opt.rainOn = false; $('rainOn').checked = false; loadRain(); } // 雨雲と重ねられるのは風だけ
+  fcFailAt = 0;
+  applyFc(was);
+}
+function applyFc(was) {
+  saveOpt(); markMode();
+  document.querySelectorAll('[name=fc]').forEach(r => { r.checked = r.value === opt.fc; });
+  if (was !== wxMode()) { setBase(); setOutline(); }
+  drawBar(); loadFc();
 }
 function initWeather() {
+  map.createPane('field').style.zIndex = 225;
   map.createPane('rain').style.zIndex = 262;
   map.createPane('flow').style.zIndex = 265;
   map.createPane('wind').style.zIndex = 610;
-  for (const n of ['rain', 'flow', 'wind']) map.getPane(n).style.pointerEvents = 'none';
+  for (const n of ['field', 'rain', 'flow', 'wind']) map.getPane(n).style.pointerEvents = 'none';
   wxPlaces = pref('wx') || {};
-  for (const [k, w] of pref('windPts') || []) windPts.set(k, w);
   const credit = () => map.attributionControl[opt.wx ? 'addAttribution' : 'removeAttribution']('<a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>');
   for (const [id, k] of [['wxOn', 'wx'], ['rainOn', 'rainOn']]) {
     $(id).checked = !!opt[k];
     $(id).onchange = e => {
-      opt[k] = e.target.checked; saveOpt(); stopPlay();
-      if (k === 'wx') { credit(); if (opt.wx && wantWind) setWindStyle(opt.windLast || 'flow'); wantWind = false; drawWx(); loadWx(); }
-      if (k === 'rainOn') loadRain(); else { loadWind(); drawBar(); }
+      const was = wxMode();
+      opt[k] = e.target.checked; stopPlay();
+      if (k === 'wx') { credit(); if (opt.wx && wantFc) opt.fc = opt.fcLast = wantFc; wantFc = ''; drawWx(); loadWx(); }
+      if (k === 'rainOn') { if (opt.rainOn && opt.fc !== 'wind') opt.fc = ''; loadRain(); }
+      applyFc(was);
     };
   }
-  document.querySelectorAll('[name=wind]').forEach(r => {
-    r.checked = r.value === (opt.wind || '');
-    r.onchange = () => setWindStyle(r.value);
-  });
-  $('windBtn').onclick = () => {
-    if (!opt.wx) { wantWind = true; drawWx(); return openSheet('weather'); } // 位置の送信を断りなく始めない
-    setWindStyle(opt.wind ? '' : opt.windLast || 'flow');
+  document.querySelectorAll('[name=fc]').forEach(r => { r.checked = r.value === (opt.fc || ''); r.onchange = () => setFc(r.value); });
+  for (const k of ['flow', 'arrow', 'fcNum', 'fcSea']) { $(k).checked = opt[k]; $(k).onchange = e => { opt[k] = e.target.checked; saveOpt(); markMode(); drawFc(); }; }
+  document.querySelectorAll('[name=fcStyle]').forEach(r => { r.checked = !!r.value === opt.fcSmooth; r.onchange = () => { opt.fcSmooth = !!r.value; saveOpt(); drawFc(); }; });
+  for (const b of document.querySelectorAll('#wxBtns [data-fc]')) b.onclick = () => {
+    const k = b.dataset.fc;
+    if (!opt.wx) { wantFc = k; drawWx(); return openSheet('weather'); } // 位置の送信を断りなく始めない
+    setFc(opt.fc === k ? '' : k);
   };
-  $('weather').addEventListener('close', () => { wantWind = false; });
+  $('weather').addEventListener('close', () => { wantFc = ''; });
+  $('fcTimes').onclick = e => { const t = e.target.dataset.t; if (t) setSlot(+t); };
   $('rainBtn').onclick = () => $('rainOn').click();
   $('wxFold').onclick = () => { opt.barFold = !opt.barFold; saveOpt(); stopPlay(); drawBar(); };
-  $('windKey').innerHTML = `<span>風速 m/s</span>${WIND_COLOR.map(([v, c], i) => `<span><i style="background:${c}"></i>${v < 1e9 ? `〜${v}` : `${WIND_COLOR[i - 1][0]}〜`}</span>`).join('')}`;
-  $('wxReload').onclick = () => { windFailAt = 0; loadWx(true); };
+  $('wxReload').onclick = () => { fcFailAt = 0; loadWx(true); loadFc(); };
   $('wx').onclick = () => { openSheet('weather'); drawWx(); };
-  $('wxTime').oninput = e => { stopPlay(); if (opt.rainOn) showRain(+e.target.value); else { windHour = +e.target.value; drawWind(); } drawBar(); };
+  $('wxTime').oninput = e => { stopPlay(); showRain(+e.target.value); drawBar(); };
   $('wxPlay').onclick = () => {
     if (playTimer) stopPlay();
     else playTimer = setInterval(() => showRain((rainIdx + 1) % rainFrames.length), 900);
@@ -225,10 +288,11 @@ function initWeather() {
   };
   if (opt.wx) credit();
   let mt = 0;
-  map.on('moveend', () => { drawWx(); clearTimeout(mt); mt = setTimeout(() => { loadWx(); loadWind(); }, 700); });
-  const tick = () => { if (document.hidden) { stopPlay(); return drawBar(); } loadWx(); loadRain(); drawBar(); if (windOn()) loadWind(); };
+  map.on('resize', () => drawKey());
+  map.on('moveend', () => { drawWx(); drawFc(); clearTimeout(mt); mt = setTimeout(() => { loadWx(); loadFc(); }, 700); });
+  const tick = () => { if (document.hidden) { stopPlay(); return drawBar(); } loadWx(); loadRain(); drawBar(); if (wxMode()) loadFc(); };
   wxTimer = setInterval(tick, 5 * 60e3);
   document.addEventListener('visibilitychange', tick);
-  addEventListener('online', () => { windFailAt = wxFailAt = 0; tick(); });
+  addEventListener('online', () => { fcFailAt = wxFailAt = 0; tick(); });
   tick(); drawWx();
 }

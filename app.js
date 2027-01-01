@@ -226,14 +226,14 @@ function setSea() {
   setOutline();
 }
 function setOutline() {
-  const on = opt.ccm && map.getZoom() >= 8 && map.getZoom() < CCM_MIN;
+  const on = opt.ccm && !wxMode() && map.getZoom() >= 8 && map.getZoom() < CCM_MIN;
   if (on && !outline) outline = covOutline().addTo(map);
   if (!on && outline) { outline.remove(); outline = null; }
 }
 function setBase() {
   for (const l of [baseLayer, roadLabels]) if (l) l.remove();
-  const road = opt.base === 'road';
-  baseLayer = (road ? new RoadLayer({ maxZoom: 19, keepBuffer: 1 }) : new TileLayer(opt.base, { maxZoom: 19 })).addTo(map);
+  const wx = wxMode(), road = wx || opt.base === 'road';
+  baseLayer = (wx ? new WxBase({ maxZoom: 19, keepBuffer: 1 }) : road ? new RoadLayer({ maxZoom: 19, keepBuffer: 1 }) : new TileLayer(opt.base, { maxZoom: 19 })).addTo(map);
   roadLabels = road ? new RoadLabels().addTo(map) : null;
 }
 function setOld() {
@@ -795,6 +795,7 @@ map.on('moveend', () => {
 });
 addEventListener('online', () => { baseLayer.redraw(); lakeLayer.redraw(); if (roadLabels) roadLabels.redraw(); for (const l of [oldLayer, seaLayer, ccmLayer, bandLayer]) if (l) l.redraw(); showDepth(); });
 new ResizeObserver(() => map.invalidateSize()).observe($('map'));
+initFc();
 setBase();
 setOld();
 setSea();

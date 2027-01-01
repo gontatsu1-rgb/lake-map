@@ -120,9 +120,9 @@ function roadData(z, x, y) { // null=データなし / 例外=未保存かつ圏
   return q;
 }
 // 縮尺 z の (x,y) を含むデータを、細かいものから探す。{d, z, x, y} / 例外=どれもない
-async function findRoad(z, x, y) {
+async function findRoad(z, x, y, min = ROAD_MIN) {
   let err;
-  for (let up = Math.max(0, z - ROAD_MAX); up <= 6 && z - up >= ROAD_MIN; up++) {
+  for (let up = Math.max(0, z - ROAD_MAX); up <= 6 && z - up >= min; up++) {
     try { return { d: await roadData(z - up, x >> up, y >> up), z: z - up, x: x >> up, y: y >> up }; } catch (e) { err = e; }
   }
   throw err || new Error('地図データがありません');
@@ -244,8 +244,9 @@ const RoadLabels = L.Layer.extend({
     const seq = this.seq = (this.seq || 0) + 1, m = this._map, pad = view.getSize().multiplyBy(.3).round(), box = L.bounds(view.min.subtract(pad), view.max.add(pad)), sz = 512, max = 2 ** (z - 1), jobs = [];
     this.area = box;
     this.areaZ = z;
-    if (z > ROAD_MIN) for (let y = Math.max(0, Math.floor(box.min.y / sz)); y <= Math.min(max - 1, Math.floor(box.max.y / sz)); y++)
-      for (let x = Math.max(0, Math.floor(box.min.x / sz)); x <= Math.min(max - 1, Math.floor(box.max.x / sz)); x++) jobs.push(findRoad(z - 1, x, y).catch(() => null));
+    const wx = wxMode(); // 予報レイヤの上では白い文字にし、道路番号や施設名は省く
+    if (wx || z > ROAD_MIN) for (let y = Math.max(0, Math.floor(box.min.y / sz)); y <= Math.min(max - 1, Math.floor(box.max.y / sz)); y++)
+      for (let x = Math.max(0, Math.floor(box.min.x / sz)); x <= Math.min(max - 1, Math.floor(box.max.x / sz)); x++) jobs.push(findRoad(z - 1, x, y, wx ? 4 : ROAD_MIN).catch(() => null));
     const found = new Map();
     let miss = false;
     for (const f of await Promise.all(jobs)) if (f) found.set(`${f.z}/${f.x}/${f.y}`, f); else miss = true;
@@ -260,7 +261,7 @@ const RoadLabels = L.Layer.extend({
       const s = 512 * 2 ** (z - 1 - f.z), k = s / 4096;
       for (const l of f.d.labels) {
         const st = labelStyle(l.k, z), x = f.x * s + l.x * k - box.min.x, y = f.y * s + l.y * k - box.min.y;
-        if (st && z >= st[0] && x > -60 && y > -20 && x < size.x + 60 && y < size.y + 20) list.push({ l, st, x, y });
+        if (st && !(wx && (l.k === 140 || l.k > 2900 && l.k < 2950 || st[1] > 18)) && z >= st[0] && x > -60 && y > -20 && x < size.x + 60 && y < size.y + 20) list.push({ l, st, x, y });
       }
     }
     list.sort((a, b) => a.st[1] - b.st[1] || a.l.t.length - b.l.t.length || a.y - b.y);
@@ -295,9 +296,9 @@ const RoadLabels = L.Layer.extend({
         ctx.fillStyle = '#fff'; ctx.font = '700 9px system-ui, sans-serif'; ctx.fillText(l.k === 3221 ? '灯' : '港', cx, cy + .5);
         continue;
       }
-      ctx.strokeStyle = ROAD.halo; ctx.lineWidth = 3.2;
+      ctx.strokeStyle = wx ? 'rgba(30,35,40,.6)' : ROAD.halo; ctx.lineWidth = wx ? 2.6 : 3.2;
       ctx.strokeText(l.t, cx, cy);
-      ctx.fillStyle = col;
+      ctx.fillStyle = wx ? '#fff' : col;
       ctx.fillText(l.t, cx, cy);
     }
     cv.style.visibility = '';

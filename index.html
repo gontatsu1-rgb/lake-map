@@ -32,12 +32,13 @@
   <div id="alignBar" hidden><p id="alignText"></p><div id="alignBtns" class="actions"></div></div>
   <div id="wxBox">
     <button id="wx" data-sheet="weather"></button>
-    <div><button id="windBtn" aria-pressed="false">風</button><button id="rainBtn" aria-pressed="false">雨雲</button></div>
+    <div id="wxBtns"><button data-fc="wind" aria-pressed="false">風</button><button data-fc="temp" aria-pressed="false">気温</button><button data-fc="rain" aria-pressed="false">降水</button><button id="rainBtn" aria-pressed="false">雨雲</button></div>
+    <div id="fcKey" hidden></div>
   </div>
   <div id="wxBar" hidden>
     <div><b id="wxWhen"></b><span><button id="wxPlay">再生</button><button id="wxFold"></button></span></div>
     <input id="wxTime" type="range" min="0" max="12" step="1" aria-label="表示する時刻">
-    <p id="windKey" hidden></p>
+    <div id="fcTimes" hidden><div id="fcHours"></div><div id="fcDays"></div></div>
     <p id="windNote" hidden></p>
     <p id="rainKey"><span>弱い雨</span><i style="background:linear-gradient(90deg,#f2f2ff,#a0d2ff,#218cff,#0041ff,#faf500,#ff9900,#ff2800,#b40068)"></i><span>強い雨</span></p>
   </div>
@@ -61,18 +62,27 @@
 <dialog id="weather">
   <h2>天気</h2>
   <label><input id="wxOn" type="checkbox"> 風・気温・雨の予報を使う</label>
-  <p class="note">オンの間は、予報を取るため、画面の中心の位置を約5km単位に丸めてOpen-Meteo（海外の気象サービス）に送ります。地図に風を表示している間は、画面内の数か所の位置も送ります。登録したポイントは送りません。</p>
+  <p class="note">オンの間は、予報を取るため、画面の中心の位置を約5km単位に丸めてOpen-Meteo（海外の気象サービス）に送ります。予報レイヤを表示している間は、画面内と周囲の100か所ほどの格子点の位置も送ります。登録したポイントは送りません。</p>
   <p id="wxMsg" role="status"></p>
   <div id="wxBody">
     <div id="wxTable" tabindex="0" role="region" aria-label="1時間ごとの予報"></div>
     <p class="note">横に動かすと2日先まで見られます。矢印は風が吹いていく向き、「北」は北から吹く風です。</p>
     <div class="actions"><button id="wxReload">更新</button></div>
-    <fieldset><legend>地図に風を表示</legend>
-      <label><input type="radio" name="wind" value=""> なし</label>
-      <label><input type="radio" name="wind" value="flow"> 流れ（動く線）</label>
-      <label><input type="radio" name="wind" value="arrow"> 矢印と風速の数字</label>
-      <p class="note">地図の左上の「風」「雨雲」を押しても、表示と非表示を切り替えられます。</p>
-      <p class="note">線は、約5km以上離れた地点の予報の間を計算で補ったもので、岬や山陰の細かな変化は表しません。流れは電池を多く使います。</p>
+    <fieldset><legend>予報レイヤ</legend>
+      <label><input type="radio" name="fc" value=""> なし</label>
+      <label><input type="radio" name="fc" value="wind"> 風速</label>
+      <label><input type="radio" name="fc" value="temp"> 気温</label>
+      <label><input type="radio" name="fc" value="rain"> 降水量（3時間の合計）</label>
+      <p class="note">地図の左上の「風」「気温」「降水」「雨雲」を押しても、表示と非表示を切り替えられます。</p>
+    </fieldset>
+    <fieldset><legend>予報レイヤの見た目</legend>
+      <label><input type="radio" name="fcStyle" value="1"> 色をなめらかにつなぐ</label>
+      <label><input type="radio" name="fcStyle" value=""> 色を段階で分ける</label>
+      <label><input id="flow" type="checkbox"> 風を動く線で表示</label>
+      <label><input id="arrow" type="checkbox"> 風を矢印と数字で表示</label>
+      <label><input id="fcNum" type="checkbox"> 気温・降水量の数字を表示</label>
+      <label><input id="fcSea" type="checkbox"> 等深線・湖の図も重ねる</label>
+      <p class="note">色と線は、離れた地点の予報の間を計算で補ったものです。岬や山陰の細かな変化は表しません。動く線は電池を多く使います。</p>
     </fieldset>
   </div>
   <fieldset><legend>雨雲</legend>
@@ -229,7 +239,7 @@
   <p>大切なポイントは「GPXに書き出す」で控えを残してください。</p>
   <p><strong>航行の安全確認には使えません。</strong>水深は測量当時の基準水面からの深さで、今の水位や湖底とは異なることがあります。浅瀬や障害物は目視と魚探で確認してください。</p>
   <p><strong>海の水深はさらに大まかです。</strong>「約」の付いた水深と等深線は、東京湾・相模湾では津波計算用の地形データ（岸沿い10m、沖は30〜270m間隔）、ほかの海では約450m間隔のデータから作っています。沈船や小さな根は載っていないことがあります。水深の基準は平均海面で、干潮時は表示より1m以上浅くなることがあります。航海には海上保安庁の海図を使ってください。</p>
-  <p class="note">出典: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 地理院タイル</a>（標準地図、ベクトルタイル（道路地図はこれを加工して作成）、全国最新写真、空中写真1961年〜1969年、国土画像情報1974年〜1978年、湖沼図、湖沼データ、湖水深タイル、沿岸海域土地条件図）。海の広域等深線と水深: <a href="https://www.gebco.net/" target="_blank" rel="noopener">GEBCO</a> Compilation Group (2026) GEBCO 2026 Grid (doi:10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa)。東京湾・相模湾の等深線と水深: 「内閣府 首都直下地震モデル・被害想定手法検討会」の地形データ。水深の色分けと等深線は、湖水深タイル、GEBCO、内閣府のデータを加工して作成したもので、各機関が作成したものではありません。</p>
+  <p class="note">出典: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 地理院タイル</a>（標準地図、陰影起伏図、ベクトルタイル（道路地図はこれを加工して作成）、全国最新写真、空中写真1961年〜1969年、国土画像情報1974年〜1978年、湖沼図、湖沼データ、湖水深タイル、沿岸海域土地条件図）。海の広域等深線と水深: <a href="https://www.gebco.net/" target="_blank" rel="noopener">GEBCO</a> Compilation Group (2026) GEBCO 2026 Grid (doi:10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa)。東京湾・相模湾の等深線と水深: 「内閣府 首都直下地震モデル・被害想定手法検討会」の地形データ。水深の色分けと等深線は、湖水深タイル、GEBCO、内閣府のデータを加工して作成したもので、各機関が作成したものではありません。</p>
 </dialog>
 
 <script src="vendor/leaflet.js"></script>
@@ -242,6 +252,7 @@
 <script src="sync.js"></script>
 <script src="overlay.js"></script>
 <script src="road.js"></script>
+<script src="field.js"></script>
 <script src="flow.js"></script>
 <script src="weather.js"></script>
 <script src="app.js"></script>
