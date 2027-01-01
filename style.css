@@ -101,3 +101,41 @@ dialog.full[open]{display:flex;flex-direction:column}
 .pickbox{position:relative;flex:1;min-height:0;border-radius:10px;overflow:hidden}
 #pickMap{position:absolute;inset:0;background:#33474d}
 .row{white-space:nowrap}
+#wx{position:absolute;left:calc(env(safe-area-inset-left) + 10px);top:10px;z-index:600;display:flex;align-items:center;gap:6px;padding:4px 12px 4px 8px;text-align:left;line-height:1.25;box-shadow:0 1px 4px #0005}
+#wx b{display:block;font-size:15px;white-space:nowrap}
+#wx small{display:block;font-size:13px;font-weight:400;white-space:nowrap}
+#target:not([hidden])~#wx{top:72px}
+#wxBar{position:absolute;left:calc(env(safe-area-inset-left) + 10px);right:calc(env(safe-area-inset-right) + 10px);bottom:44px;z-index:600;background:#fff;border-radius:10px;padding:6px 12px;box-shadow:0 1px 4px #0005;max-width:520px}
+#wxBar>div{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px}
+#wxBar b{font-size:15px}
+#wxPlay{min-height:44px;font-size:15px}
+#wxTime{display:block;width:100%;height:34px;margin:0}
+#rainKey{display:flex;align-items:center;gap:8px;margin:0;font-size:12px}
+#rainKey i{flex:1;height:8px;border-radius:4px;border:1px solid var(--line)}
+.windmark{text-align:center;line-height:1}
+.windmark svg,#wx svg{display:block;margin:auto;flex:none}
+.windmark b{font-size:14px;color:var(--ink);text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 3px #fff}
+#wxTable{overflow-x:auto;-webkit-overflow-scrolling:touch}
+#wxTable table{border-collapse:collapse;font-size:14px;line-height:1.3;font-variant-numeric:tabular-nums}
+#wxTable th{position:sticky;left:0;background:var(--paper);text-align:left;white-space:nowrap;padding:6px 8px 6px 0;font-size:13px;z-index:1}
+#wxTable td{min-width:62px;text-align:center;vertical-align:bottom;padding:6px 4px;white-space:nowrap}
+#wxTable tr{border-top:1px solid var(--line)}
+#wxTable i{display:block;font-style:normal;font-weight:700}
+#wxTable .wet{color:#0b5cad}
+#windNote{margin:0;font-size:12px}
+#wxBar:not([hidden])~#toast{bottom:184px}
+@media(max-height:480px){
+  #target:not([hidden])~#wx{top:10px}
+  #wxBar{bottom:22px;padding:0 12px;max-width:none}
+  #wxPlay{min-height:40px}
+  #target{top:62px;padding-block:0}
+  #wxBar:not([hidden]){display:flex;align-items:center;gap:12px}
+  #wxBar>div{flex:none}
+  #wxTime{flex:1;min-width:0}
+  #windNote,#rainKey,#windKey{display:none}
+  #wxBar:not([hidden])~#toast{bottom:84px}
+}
+#windNote:empty{display:none}
+#windKey{display:flex;flex-wrap:wrap;gap:0 10px;margin:0;font-size:12px}
+#windKey span{white-space:nowrap}
+#windKey i{display:inline-block;width:12px;height:4px;border-radius:2px;margin-right:4px;vertical-align:middle}

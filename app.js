@@ -806,6 +806,7 @@ loadPoints().catch(() => toast('端末内の保存領域を開けません。プ
 loadAreas().catch(() => {});
 initSync();
 initOverlay().catch(() => {});
+initWeather();
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
   navigator.serviceWorker.ready.then(() => { shellOk = true; savedPill(); });

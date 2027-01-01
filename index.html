@@ -30,6 +30,14 @@
   </div>
   <div id="target" hidden><span id="targetText"></span><button id="targetOff" aria-label="目的地を解除">解除</button></div>
   <div id="alignBar" hidden><p id="alignText"></p><div id="alignBtns" class="actions"></div></div>
+  <button id="wx" data-sheet="weather" aria-label="天気"></button>
+  <div id="wxBar" hidden>
+    <div><b id="wxWhen"></b><button id="wxPlay">再生</button></div>
+    <input id="wxTime" type="range" min="0" max="12" step="1" aria-label="表示する時刻">
+    <p id="windKey" hidden></p>
+    <p id="windNote" hidden></p>
+    <p id="rainKey"><span>弱い雨</span><i style="background:linear-gradient(90deg,#f2f2ff,#a0d2ff,#218cff,#0041ff,#faf500,#ff9900,#ff2800,#b40068)"></i><span>強い雨</span></p>
+  </div>
   <div id="toast" role="status"></div>
 </main>
 <footer>
@@ -46,6 +54,30 @@
     <button data-sheet="help">使い方</button>
   </nav>
 </footer>
+
+<dialog id="weather">
+  <h2>天気</h2>
+  <label><input id="wxOn" type="checkbox"> 風・気温・雨の予報を使う</label>
+  <p class="note">オンの間は、予報を取るため、画面の中心の位置を約5km単位に丸めてOpen-Meteo（海外の気象サービス）に送ります。地図に風を表示している間は、画面内の数か所の位置も送ります。登録したポイントは送りません。</p>
+  <p id="wxMsg" role="status"></p>
+  <div id="wxBody">
+    <div id="wxTable" tabindex="0" role="region" aria-label="1時間ごとの予報"></div>
+    <p class="note">横に動かすと2日先まで見られます。矢印は風が吹いていく向き、「北」は北から吹く風です。</p>
+    <div class="actions"><button id="wxReload">更新</button></div>
+    <fieldset><legend>地図に風を表示</legend>
+      <label><input type="radio" name="wind" value=""> なし</label>
+      <label><input type="radio" name="wind" value="flow"> 流れ（動く線）</label>
+      <label><input type="radio" name="wind" value="arrow"> 矢印と風速の数字</label>
+      <p class="note">線は、約5km以上離れた地点の予報の間を計算で補ったもので、岬や山陰の細かな変化は表しません。流れは電池を多く使います。</p>
+    </fieldset>
+  </div>
+  <fieldset><legend>雨雲</legend>
+    <label><input id="rainOn" type="checkbox"> 地図に雨雲レーダーを表示</label>
+    <p class="note">1時間前から1時間後の予測まで、10分ごとに見られます。表示中は、見ている範囲の画像を気象庁から取得します。</p>
+  </fieldset>
+  <p class="note"><strong>出船の判断には、気象庁の警報・注意報と海上予報も確かめてください。</strong>風は約5km四方の平均的な予報です。湖や入り江では、地形のために実際の風と大きく違うことがあります。圏外では、最後に取得した予報だけを表示し、雨雲は表示できません。</p>
+  <p class="note">出典: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Weather data by Open-Meteo.com</a>（<a href="https://creativecommons.org/licenses/by/4.0/deed.ja" target="_blank" rel="noopener">CC BY 4.0</a>、表と矢印に加工）、<a href="https://www.jma.go.jp/bosai/nowc/" target="_blank" rel="noopener">気象庁ホームページ「雨雲の動き」</a>（地図に重ねて加工）</p>
+</dialog>
 
 <dialog id="layers">
   <h2>表示</h2>
@@ -206,6 +238,8 @@
 <script src="sync.js"></script>
 <script src="overlay.js"></script>
 <script src="road.js"></script>
+<script src="flow.js"></script>
+<script src="weather.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
