@@ -49,7 +49,8 @@ const FlowLayer = L.Layer.extend({
   },
   _frame(t) {
     if (this.moving || document.hidden || t - this.last < 30 || document.querySelector('dialog[open]')) return;
-    const dt = Math.min(.1, (t - this.last) / 1000), t0 = performance.now();
+    const gap = t - this.last, dt = Math.min(.1, gap / 1000), t0 = performance.now();
+    if (gap < 400) this.gap = (this.gap || 33) * .95 + gap * .05; // 実際のコマの間隔
     this.last = t;
     if (!this.any) { if (this.ps.length) { this.ps = []; this._clear(); } return; }
     const want = Math.round(Math.min(800, this.w * this.h / 800) * this.rate);
@@ -69,7 +70,7 @@ const FlowLayer = L.Layer.extend({
     this._draw();
     // 描くのに時間がかかる端末では線を減らす
     this.cost = this.cost * .95 + (performance.now() - t0) * .05;
-    if (this.cost > 9 && this.rate > .3) { this.rate *= .8; this.cost = 4; }
+    if ((this.cost > 9 || this.gap > 46) && this.rate > .3) { this.rate *= .8; this.cost = 4; this.gap = 33; }
   },
   _draw() {
     const g = this.cv.getContext('2d');

@@ -41,10 +41,10 @@ function toast(m) {
 }
 
 /* ---------- タイル取得: 端末内 → 通信。null は「データなし(404)」、通信不可は例外 ---------- */
-async function fetchTile(url) {
-  const r = await fetch(url, { signal: AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined });
+async function fetchTile(url, signal = AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined) {
+  const r = await fetch(url, { signal });
   if (r.status === 404) return null;
-  if (!r.ok) throw new Error('HTTP ' + r.status);
+  if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { http: true });
   return r.arrayBuffer();
 }
 const recent = new Map(); // 最近使ったタイル。ズームで行き来しても読み直さない（「データなし」も覚える）
@@ -54,17 +54,108 @@ function remember(url, b) {
   if (recent.size > 400) recent.delete(recent.keys().next().value);
   return b;
 }
+// 端末にあるタイルの一覧。ないものを探しに行かずに済ませる。読み終わるまでは null
+let have = null;
+const haveReady = store('tiles', 'readonly', s => s.getAllKeys()).then(k => { have = new Set(k); }).catch(() => {});
+// 1枚ずつ別に読む。まとめて頼むと、Safari では結果が順番待ちになって遅い
+const readTile = url => store('tiles', 'readonly', s => s.get(url)).then(h => h ? h.b : undefined, () => undefined);
 async function localTile(url) { // 端末の中だけを探す。undefined=ない
   if (recent.has(url)) return remember(url, recent.get(url));
-  const hit = await store('tiles', 'readonly', s => s.get(url)).catch(() => null);
-  return hit ? remember(url, hit.b) : undefined;
+  if (have && !have.has(url)) return undefined;
+  const b = await readTile(url);
+  return b === undefined ? b : remember(url, b);
+}
+/* 電波がないか弱い時は、1枚ごとに長く待たない。続けて失敗したらしばらく通信をやめ、端末の地図だけで描く。
+   間を置いて1枚だけ試し、つながったら描き直す */
+const net = { bad: 0, until: 0, pause: 20e3, ctl: new AbortController(), missed: '', timer: 0 };
+const online = () => navigator.onLine && Date.now() >= net.until;
+function netDown() {
+  net.until = Date.now() + net.pause;
+  net.ctl.abort();
+  net.ctl = new AbortController();
+  clearTimeout(net.timer);
+  net.timer = setTimeout(netProbe, net.pause + 100);
+  net.pause = Math.min(120e3, net.pause * 1.5);
+}
+async function netProbe() {
+  if (document.hidden || !navigator.onLine || !net.missed) return;
+  net.until = 0;
+  try { await viewFetch(net.missed); redrawAll(); } catch { if (online()) netDown(); }
+}
+async function viewFetch(url) {
+  if (!online()) { net.missed = url; throw new Error('圏外'); }
+  const a = new AbortController(), group = net.ctl.signal, stop = () => a.abort(), t = setTimeout(stop, net.bad ? 5000 : 8000);
+  group.addEventListener('abort', stop);
+  try {
+    const b = await fetchTile(url, a.signal);
+    net.bad = 0; net.pause = 20e3;
+    return b;
+  } catch (e) {
+    if (e.http) { net.bad = 0; throw e; }
+    net.missed = url;
+    if (!group.aborted && ++net.bad >= 3) netDown();
+    throw e;
+  } finally { clearTimeout(t); group.removeEventListener('abort', stop); }
 }
 const loading = new Map();
 async function getTile(url) {
   const b = await localTile(url);
   if (b !== undefined) return b;
-  if (!loading.has(url)) loading.set(url, fetchTile(url).then(r => remember(url, r)).finally(() => loading.delete(url)));
+  if (!loading.has(url)) loading.set(url, viewFetch(url).then(r => { keepSeen(url, r); return remember(url, r); }).finally(() => loading.delete(url)));
   return loading.get(url);
+}
+/* 一度見た地図は端末に残し、圏外でも出せるようにする。起動ごとに 'seen:時刻' に一覧を置き、
+   合計が多くなったら古い回の分から消す（「地図を保存」で保存した範囲の分は消さない） */
+const SEEN_MAX = 4000, seenKey = 'seen:' + Date.now(), seen = [];
+let seenNew = [], seenTimer = 0;
+function keepSeen(url, b) {
+  if (!url.startsWith('http') && !url.includes('sea/')) return;
+  seenNew.push([url, b]);
+  clearTimeout(seenTimer);
+  seenTimer = setTimeout(saveSeen, seenNew.length > 80 ? 0 : 3000);
+}
+async function saveSeen() {
+  const list = seenNew;
+  seenNew = [];
+  if (!list.length) return;
+  seen.push(...list.map(x => x[0]));
+  try {
+    await store('tiles', 'readwrite', s => { for (const [u, b] of list) s.put({ b }, u); s.put(seen, seenKey); });
+    if (have) for (const [u] of list) have.add(u);
+  } catch { /* 空き容量がない時は残さない */ }
+}
+async function trimSeen() {
+  const keys = have ? [...have].filter(k => k.startsWith('seen:')).sort().reverse() : [];
+  let n = 0;
+  if (job || !keys.length) return;
+  const live = new Set((await dbAll('areas')).flatMap(a => a.urls));
+  for (const k of keys) {
+    const list = await store('tiles', 'readonly', s => s.get(k)) || [];
+    if ((n += list.length) <= SEEN_MAX) { list.forEach(u => live.add(u)); continue; }
+    const gone = list.filter(u => !live.has(u));
+    await store('tiles', 'readwrite', s => { gone.forEach(u => s.delete(u)); s.delete(k); });
+    for (const u of [...gone, k]) have.delete(u);
+  }
+}
+/* 日本全体の粗い地図（縮尺5〜7、約3MB）。保存していない所でも真っ白にしないため、電波のある時に一度だけ取得する */
+async function loadOverview() {
+  await haveReady;
+  if (!have || job || !online()) return;
+  const need = [];
+  for (let z = 5; z <= 7; z++) for (const t of tilesIn({ n: 45.9, s: 24, w: 123, e: 146 }, z)) { const u = tileUrl('std', z, ...t); if (!have.has(u)) need.push(u); }
+  const keep = async list => { // 途中で閉じても無駄にならないよう、少しずつ残す
+    await store('tiles', 'readwrite', s => { for (const [u, b] of list) s.put({ b }, u); });
+    for (const [u] of list) have.add(u);
+  };
+  let got = [];
+  await Promise.all([0, 1, 2, 3].map(async () => {
+    while (need.length && online() && !job) {
+      const u = need.shift();
+      try { got.push([u, await viewFetch(u)]); } catch { continue; } // 取れなかった分は次の起動で続ける
+      if (got.length >= 16) { const list = got; got = []; await keep(list); }
+    }
+  }));
+  if (got.length) await keep(got);
 }
 const toBitmap = buf => createImageBitmap(new Blob([buf]), { colorSpaceConversion: 'none' })
   .catch(() => createImageBitmap(new Blob([buf])));
@@ -87,21 +178,32 @@ async function drawTile(ctx, name, c, zmin = 5, early) {
     bm.close();
   };
   const top = Math.max(0, c.z - MAX_NATIVE[name]), url = up => tileUrl(name, c.z - up, c.x >> up, c.y >> up);
-  if (early && await localTile(url(top)) === undefined) { // 通信を待つ間、端末にある粗い地図を先に出す
-    for (let up = top + 1; up <= top + 4 && c.z - up >= zmin; up++) {
-      const buf = await localTile(url(up));
-      if (buf === undefined) continue;
-      if (buf) { await put(buf, up); rough = true; early(); }
+  let buf = await localTile(url(top));
+  if (buf === undefined) { // 端末にある粗い地図を先に出し、電波があれば細かい地図に差し替える
+    for (let up = top + 1; up <= 12 && c.z - up >= zmin; up++) {
+      const b = await localTile(url(up));
+      if (b === undefined) continue;
+      if (b) { await put(b, up); rough = true; if (early) early(); }
       break;
     }
+    try { buf = await getTile(url(top)); } catch { return; }
   }
-  for (let up = Math.max(0, c.z - MAX_NATIVE[name]); up <= 7 && c.z - up >= zmin; up++) {
-    let buf;
-    try { buf = await getTile(url(up)); } catch { continue; }
-    if (buf) return put(buf, up);
-    if (rough) ctx.clearRect(0, 0, 256, 256);
-    return;
+  if (buf) return put(buf, top);
+  // データのない縮尺では、ひとつずつ粗い縮尺を試す
+  if (name === 'std' || name === 'seamlessphoto') for (let up = top + 1; up <= top + 7 && c.z - up >= zmin; up++) { const b = await getTile(url(up)).catch(() => null); if (b) return put(b, up); }
+  if (rough) ctx.clearRect(0, 0, 256, 256);
+}
+// 通信を待つ間の仮の絵。端末にある一番細かい地形図を出す
+async function roughMap(cv, c) {
+  for (let up = Math.max(0, c.z - MAX_NATIVE.std); c.z - up >= 5; up++) {
+    const b = await localTile(tileUrl('std', c.z - up, c.x >> up, c.y >> up));
+    if (!b) continue;
+    const bm = await toBitmap(b), n = 2 ** up, s = 256 / n;
+    cv.getContext('2d').drawImage(bm, (c.x % n) * s, (c.y % n) * s, s, s, 0, 0, cv.width, cv.width);
+    bm.close();
+    return true;
   }
+  return false;
 }
 const TileLayer = L.GridLayer.extend({
   initialize(name, o) { this.name = name; L.GridLayer.prototype.initialize.call(this, o); },
@@ -602,6 +704,14 @@ function upperCount(b, zmax, photo) {
   for (let z = ZMIN; z <= zmax; z++) { const [x0, y0, x1, y1] = tileRange(b, z); n += (x1 - x0 + 1) * (y1 - y0 + 1) * (photo ? 2 : 1); }
   return n;
 }
+// 予報レイヤの下地。縮尺9までは予報に合わせて周囲も含める
+const HILL_MAX = 13;
+function hillTiles(b, zmax) {
+  const out = [], wide = padBox(b);
+  for (let z = 5; z <= Math.min(HILL_MAX, zmax); z++) for (const t of tilesIn(z < 10 ? wide : b, z)) out.push(tileUrl('hillshademap', z, ...t));
+  for (let z = 5; z <= 8; z++) for (const t of tilesIn(wide, z)) out.push(roadUrl(z, ...t)); // 地名用
+  return out;
+}
 // 縮尺 z の地図タイルに対応する、道路地図のデータ。1枚が地図タイル4枚分
 const roadTiles = (list, z) => z - 1 > ROAD_MAX || z - 1 < ROAD_MIN ? [] : [...new Set(list.map(t => `${t[0] >> 1}/${t[1] >> 1}`))].map(k => roadUrl(z - 1, ...k.split('/')));
 // 範囲内の海の水深タイル（広域と、東京湾・相模湾の細かいもの）
@@ -618,7 +728,7 @@ function ccmPlan(b, zmax) {
 }
 const LAKE_AREA = { 12: 670, 13: 100, 14: 15, 15: 6, 16: 2 }; // 湖の面積の目安(km2)
 // 保存の計画。full: 範囲全体を細かい縮尺まで保存 / false: 細かい縮尺は湖の周辺だけ
-function savePlan(b, zmax, photo, old) {
+function savePlan(b, zmax, photo, old, fc) {
   const all = upperCount(b, zmax, photo), full = all <= FULL;
   if (upperCount(b, 14, photo) > LIMIT) return { over: true };
   const lakeKm = LAKES.reduce((a, l) => a + (l[2] < b.n && l[2] > b.s && l[3] < b.e && l[3] > b.w ? LAKE_AREA[l[4]] : 0), 0);
@@ -626,7 +736,8 @@ function savePlan(b, zmax, photo, old) {
   const n = Math.round((full ? all : upperCount(b, 14, photo) + lake * (photo ? 2 : 1)) + lake + ccm.n + seaTiles(b).length);
   const no = old ? OLD.length * (upperCount(b, full ? zmax : 14) - upperCount(b, OLD_MIN - 1)) : 0;
   const nr = Math.round((full ? upperCount(b, zmax) : upperCount(b, 14) + lake) * .3); // 道路地図のデータ。範囲の端の分を含めて約3割
-  return { full, ccmZ: ccm.z, n: n + no + nr, mb: Math.max(1, Math.round((n - ccm.n) * .045 + ccm.n * .1 + no * .055 + nr * .06)), over: n + no + nr > LIMIT };
+  const nh = fc ? hillTiles(b, zmax).length : 0;
+  return { full, ccmZ: ccm.z, n: n + no + nr + nh, mb: Math.max(1, Math.round((n - ccm.n) * .045 + ccm.n * .1 + no * .055 + nr * .06 + nh * .05)), over: n + no + nr > LIMIT };
 }
 const viewBox = () => { map.invalidateSize({ animate: false }); const b = map.getBounds(); return { n: b.getNorth(), s: b.getSouth(), w: b.getWest(), e: b.getEast() }; };
 function estimate() {
@@ -636,7 +747,7 @@ function estimate() {
     $('dl').disabled = true;
     return;
   }
-  const p = savePlan(box, +$('zmax').value, $('withPhoto').checked, $('withOld').checked), over = p.over;
+  const p = savePlan(box, +$('zmax').value, $('withPhoto').checked, $('withOld').checked, $('withFc').checked), over = p.over;
   $('estimate').textContent = over ? '範囲が広すぎます。地図を拡大するか、「粗め」を選んでください。'
     : `目安: 約${p.n.toLocaleString()}枚、${p.mb} MB。${p.full ? '' : '範囲が広いため、陸や海の地図は少し粗く保存します。港や釣り場の周りは、拡大してもう一度保存すると細かくなります。'}`;
   $('dl').disabled = over || !!job;
@@ -645,7 +756,7 @@ function estimate() {
 async function runSave(area) {
   if (job) return;
   const my = job = { stop: false }, urls = new Set();
-  let done = 0, bytes = 0, failed = 0, fatal = null, wl = null, has = null;
+  let fcBad = '', done = 0, bytes = 0, failed = 0, fatal = null, wl = null, has = null;
   $('dl').disabled = true;
   $('dlStop').hidden = $('bar').hidden = false;
   $('bar').value = 0;
@@ -663,7 +774,7 @@ async function runSave(area) {
         await new Promise(r => setTimeout(r, 800 * (i + 1)));
         continue;
       }
-      try { await store('tiles', 'readwrite', s => s.put(h, url)); } catch { fatal = '端末の空き容量が足りません'; my.stop = true; failed++; return false; }
+      try { await store('tiles', 'readwrite', s => s.put(h, url)); if (have) have.add(url); } catch { fatal = '端末の空き容量が足りません'; my.stop = true; failed++; return false; }
     }
     if (h.b) bytes += h.b.byteLength;
     if (++done % 10 === 0) $('dlMsg').textContent = `保存中… ${done.toLocaleString()}枚（${(bytes / 1e6).toFixed(1)} MB）`;
@@ -676,6 +787,7 @@ async function runSave(area) {
   const { full, ccmZ } = savePlan(area.b, area.zmax, area.photo, area.old);
   try {
     await pool(seaTiles(area.b), one);
+    if (area.fc) await pool(hillTiles(area.b, area.zmax), one);
     for (let z = ZMIN; z <= area.zmax && !my.stop; z++) {
       const all = tilesIn(area.b, z), next = new Set(), inLake = t => next.has(t.join('/'));
       if (z >= 11) {
@@ -692,19 +804,24 @@ async function runSave(area) {
   } catch { fatal = fatal || '保存中に問題が起きました'; }
   const complete = !my.stop && !failed && !fatal;
   try { await dbPut('areas', { ...area, urls: [...urls], bytes, complete, t: Date.now() }); } catch { fatal = '端末の空き容量が足りません'; }
+  if (area.fc && !my.stop && !fatal) try { fcBad = await savePacks([area], t => { $('dlMsg').textContent = t; }, () => my.stop); } catch { fcBad = '予報を保存できませんでした。'; }
   if (wl) wl.release().catch(() => {});
   job = null;
   $('dlStop').hidden = $('bar').hidden = true;
   $('dlMsg').textContent = complete && !fatal ? `保存しました（${(bytes / 1e6).toFixed(1)} MB）。機内モードで開けるか確かめてください。`
     : `${fatal || (my.stop ? '中止しました' : `${failed}枚を取得できませんでした`)}。下の「続きを保存」で再開できます。`;
+  if (fcBad) $('dlMsg').textContent += ' ' + fcBad;
   await loadAreas();
   estimate();
+  loadOverview().catch(() => {});
 }
 async function removeArea(a) {
-  if (job) return alert('保存が終わってから削除してください');
+  if (job || packBusy) return alert('保存が終わってから削除してください');
   if (!confirm(`保存した地図「${a.name}」を削除しますか？`)) return;
   const keep = new Set(areas.filter(o => o.id !== a.id).flatMap(o => o.urls));
-  await store('tiles', 'readwrite', s => { for (const u of a.urls) if (!keep.has(u)) s.delete(u); });
+  await store('tiles', 'readwrite', s => { for (const u of a.urls) if (!keep.has(u)) s.delete(u); s.delete('fc:' + a.id); });
+  if (have) for (const u of a.urls) if (!keep.has(u)) { have.delete(u); recent.delete(u); }
+  packs = packs.filter(p => p.id !== a.id); drawFc();
   await dbDel('areas', a.id);
   loadAreas();
 }
@@ -713,10 +830,11 @@ async function loadAreas() {
   // 細かい等深線が加わる前に保存した海は、追加の保存を案内する
   const lack = a => !a.complete ? '' : !a.urls.some(u => u.includes('_bvmap/')) ? '道路地図が未保存' : seaTiles(a.b).some(u => u.includes('/sea/1') && !a.urls.includes(u)) ? '細かい等深線が未保存' : '';
   $('areaList').replaceChildren(...areas.map(a =>
-    item(a.name, `${(a.bytes / 1e6).toFixed(1)} MB・${lack(a) || (a.complete ? '保存完了' : '途中まで')}${a.photo ? '・写真あり' : ''}${a.old ? '・昔の写真あり' : ''}`,
+    item(a.name, `${(a.bytes / 1e6).toFixed(1)} MB・${lack(a) || (a.complete ? '保存完了' : '途中まで')}${a.photo ? '・写真あり' : ''}${a.old ? '・昔の写真あり' : ''}${packOf(a.id) ? `・予報 ${jst(packOf(a.id).at, { month: 'numeric', day: 'numeric', hour: 'numeric' })}取得` : ''}`,
       lack(a) ? ['追加で保存', () => runSave(a)] : a.complete ? ['地図', () => { setFollow(false); $('offline').close(); map.fitBounds([[a.b.s, a.b.w], [a.b.n, a.b.e]]); }] : ['続きを保存', () => runSave(a)],
       ['削除', () => removeArea(a), 'danger'])));
   if (!areas.length) $('areaList').append(empty('まだありません。'));
+  $('fcRow').hidden = !areas.length;
   savedPill();
   if (navigator.storage && navigator.storage.estimate) {
     navigator.storage.estimate().then(e => { $('usage').textContent = `このアプリの使用容量: 約${(e.usage / 1e6).toFixed(0)} MB`; }).catch(() => {});
@@ -729,16 +847,20 @@ function savedPill() {
   $('shellWarn').hidden = shellOk;
 }
 $('dl').onclick = () => {
+  if (packBusy) { $('dlMsg').textContent = '予報の更新が終わってから押してください。'; return; }
+  if ($('withFc').checked && !opt.wx) $('wxOn').click();
   const v = $('lake').value, c = map.getCenter(), sel = v[0] === 's' ? SEAS[v.slice(1)] : LAKES[v];
-  runSave({ id: uid(), name: sel ? sel[0] : `北緯${c.lat.toFixed(2)} 東経${c.lng.toFixed(2)}`, kind, b: viewBox(), zmax: +$('zmax').value, photo: $('withPhoto').checked, old: $('withOld').checked });
+  runSave({ id: uid(), name: sel ? sel[0] : `北緯${c.lat.toFixed(2)} 東経${c.lng.toFixed(2)}`, kind, b: viewBox(), zmax: +$('zmax').value, photo: $('withPhoto').checked, old: $('withOld').checked, fc: $('withFc').checked });
 };
 $('dlStop').onclick = () => { if (job) job.stop = true; };
 $('zmax').onchange = $('withPhoto').onchange = $('withOld').onchange = estimate;
+$('withFc').onchange = e => { opt.saveFc = e.target.checked; saveOpt(); estimate(); };
 
 /* ---------- 画面 ---------- */
 function openSheet(id) {
   if (id === 'points') { listPoints(); runSync(); }
   if (id === 'offline') {
+    if (!job) $('withFc').checked = !!opt.wx && opt.saveFc !== false;
     if (!job) $('withOld').checked = !!opt.old || DAMS.some(d => d[7] && d === LAKES[$('lake').value]);
     estimate();
     loadAreas();
@@ -793,7 +915,10 @@ map.on('moveend', () => {
   savedPill();
   if (!follow) showDepth();
 });
-addEventListener('online', () => { baseLayer.redraw(); lakeLayer.redraw(); if (roadLabels) roadLabels.redraw(); for (const l of [oldLayer, seaLayer, ccmLayer, bandLayer]) if (l) l.redraw(); showDepth(); });
+function redrawAll() { baseLayer.redraw(); if (lakeLayer) lakeLayer.redraw(); if (roadLabels) roadLabels.redraw(); for (const l of [oldLayer, seaLayer, ccmLayer, bandLayer]) if (l) l.redraw(); showDepth(); }
+addEventListener('online', () => { net.bad = net.until = 0; net.pause = 20e3; redrawAll(); setTimeout(loadOverview, 4000); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && net.until && Date.now() > net.until) netProbe(); });
+setTimeout(() => { trimSeen().catch(() => {}).then(loadOverview).catch(() => {}); }, 5000);
 new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 initFc();
 setBase();

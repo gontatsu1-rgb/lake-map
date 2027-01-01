@@ -62,12 +62,13 @@
 <dialog id="weather">
   <h2>天気</h2>
   <label><input id="wxOn" type="checkbox"> 風・気温・雨の予報を使う</label>
-  <p class="note">オンの間は、予報を取るため、画面の中心の位置を約5km単位に丸めてOpen-Meteo（海外の気象サービス）に送ります。予報レイヤを表示している間は、画面内と周囲の100か所ほどの格子点の位置も送ります。登録したポイントは送りません。</p>
+  <p class="note">オンの間は、予報を取るため、画面の中心の位置を約5km単位に丸めてOpen-Meteo（海外の気象サービス）に送ります。予報レイヤを表示している間は、画面内と周囲の100か所ほどの格子点の位置も送ります。予報を保存・更新する時は、保存した範囲とその周囲の格子点の位置を送ります。登録したポイントは送りません。</p>
   <p id="wxMsg" role="status"></p>
   <div id="wxBody">
     <div id="wxTable" tabindex="0" role="region" aria-label="1時間ごとの予報"></div>
     <p class="note">横に動かすと2日先まで見られます。矢印は風が吹いていく向き、「北」は北から吹く風です。</p>
-    <div class="actions"><button id="wxReload">更新</button></div>
+    <div class="actions"><button id="wxReload">更新</button><button class="fcUpd">保存した範囲の予報を更新</button></div>
+    <p class="fcMsg" role="status"></p>
     <fieldset><legend>予報レイヤ</legend>
       <label><input type="radio" name="fc" value=""> なし</label>
       <label><input type="radio" name="fc" value="wind"> 風速</label>
@@ -89,7 +90,7 @@
     <label><input id="rainOn" type="checkbox"> 地図に雨雲レーダーを表示</label>
     <p class="note">1時間前から1時間後の予測まで、10分ごとに見られます。表示中は、見ている範囲の画像を気象庁から取得します。</p>
   </fieldset>
-  <p class="note"><strong>出船の判断には、気象庁の警報・注意報と海上予報も確かめてください。</strong>風は約5km四方の平均的な予報です。湖や入り江では、地形のために実際の風と大きく違うことがあります。圏外では、最後に取得した予報だけを表示し、雨雲は表示できません。</p>
+  <p class="note"><strong>出船の判断には、気象庁の警報・注意報と海上予報も確かめてください。</strong>風は約5km四方の平均的な予報です。湖や入り江では、地形のために実際の風と大きく違うことがあります。圏外では、「地図を保存」で一緒に保存した範囲の予報を7日先まで表示します。保存した後の変化は反映されません。雨雲は圏外では表示できません。</p>
   <p class="note">出典: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Weather data by Open-Meteo.com</a>（<a href="https://creativecommons.org/licenses/by/4.0/deed.ja" target="_blank" rel="noopener">CC BY 4.0</a>、表と矢印に加工）、<a href="https://www.jma.go.jp/bosai/nowc/" target="_blank" rel="noopener">気象庁ホームページ「雨雲の動き」</a>（地図に重ねて加工）</p>
 </dialog>
 
@@ -215,12 +216,15 @@
   <label class="stack">細かさ <select id="zmax"><option value="16">標準（おすすめ）</option><option value="17">詳細（容量は数倍）</option><option value="15">粗め（大きな湖向け）</option></select></label>
   <label><input id="withPhoto" type="checkbox"> 航空写真も保存する</label>
   <label><input id="withOld" type="checkbox"> 昔の空中写真も保存する</label>
+  <label><input id="withFc" type="checkbox"> 風・気温・雨の予報も保存する（7日先まで）</label>
+  <p class="note">予報を保存する時は、保存する範囲とその周囲の格子点の位置を、Open-Meteo（海外の気象サービス）に送ります。</p>
   <p class="note" id="estimate"></p>
   <div class="actions"><button id="dl" class="primary">この範囲を保存</button><button id="dlStop" hidden>中止</button></div>
   <progress id="bar" max="1" value="0" hidden></progress>
   <p id="dlMsg" role="status"></p>
   <p id="shellWarn" class="danger">アプリ本体の保存がまだ終わっていないため、圏外では起動できません。電波のある場所でアプリを一度閉じ、開き直してください。</p>
   <h3>保存済み</h3>
+  <div id="fcRow" hidden><div class="actions"><button class="fcUpd">予報だけ更新</button></div><p class="note">出航前に押すと、保存した範囲すべての予報が最新になり、圏外でも見られます。</p><p class="fcMsg" role="status"></p></div>
   <ul id="areaList" class="list"></ul>
   <p class="note" id="usage"></p>
 </dialog>
@@ -230,9 +234,11 @@
   <ol>
     <li>Safariの共有ボタンから「ホーム画面に追加」を選び、そのアイコンから開きます。</li>
     <li>電波のある場所で湖や海を選び、「地図を保存」を押します。</li>
+    <li>風や気温も圏外で見るには、「風・気温・雨の予報も保存する」をオンにして保存します。出航の直前に「予報だけ更新」を押すと最新になります。</li>
     <li>出発前に機内モードで開き、地図が出ることを確かめます。</li>
     <li>船上で「現在地」を押し、位置情報を許可します。</li>
   </ol>
+  <p>一度見た地図は、圏外でも出るようにこの端末に残ります（新しい順に約4,000枚まで）。確実に使いたい場所は「地図を保存」で保存してください。保存していない所は、圏外では粗い地図になります。</p>
   <p>保存した地図とポイントは、ホーム画面のアイコンから開いたものとSafariとで別々です。必ずアイコンから開いて保存してください。</p>
   <p>航跡は、画面が点いていてこのアプリを表示している間だけ記録します。画面は自動で消えないようにしますが、電池を多く使います。</p>
   <p id="helpShare">ポイントを他の端末でも使うには、「ポイント」→「共有の設定」を開きます。圏外で登録したポイントは、電波のある場所でアプリを開いたときに送られます。</p>

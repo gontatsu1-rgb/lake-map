@@ -16,11 +16,11 @@ let windLayer = null, flowLayer = null, fieldLayer = null, rainFrames = [], rain
 
 async function wxFetch(url) {
   const a = new AbortController(), t = setTimeout(() => a.abort(), 15000);
-  try { const r = await fetch(url, { signal: a.signal, referrerPolicy: 'no-referrer' }); if (!r.ok) throw Object.assign(Error(r.status), { busy: r.status === 429 }); return await r.json(); } finally { clearTimeout(t); }
+  try { const r = await fetch(url, { signal: a.signal, referrerPolicy: 'no-referrer' }); if (r.ok) return await r.json(); const e = Error(r.status); if (r.status === 429) { e.busy = true; const m = await r.text().catch(() => ''); e.until = Date.now() + (/hourly/i.test(m) ? HOUR - Date.now() % HOUR + 60e3 : /daily/i.test(m) ? 6 * HOUR : 62e3); } throw e; } finally { clearTimeout(t); }
 }
 const wxKey = () => { const c = map.getCenter().wrap(); return wxSnap(c.lat) + ',' + wxSnap(c.lng); };
 // 今の時刻を含む1時間の番号。予報の範囲外なら -1
-const wxIndex = (t, now = Date.now()) => { const i = Math.floor((now / 1000 - t[0]) / 3600); return i >= 0 && i < t.length ? i : -1; };
+const wxIndex = (t, now = Date.now()) => { const i = Math.floor((now / 1000 - t[0]) / (t[1] - t[0])); return i >= 0 && i < t.length ? i : -1; };
 
 /* ---------- 今いる所の予報 ---------- */
 async function loadWx(force) {
@@ -47,14 +47,14 @@ async function loadWx(force) {
 }
 const num = (v, d = 0) => v == null ? '--' : v.toFixed(d);
 function drawWx() {
-  const p = opt.wx && wxPlaces[wxKey()], i = p ? wxIndex(p.t) : -1, chip = $('wx');
+  const p = opt.wx && wxHere(), i = p ? wxIndex(p.t) : -1, chip = $('wx');
   if (i < 0) chip.innerHTML = `<b>天気</b>${opt.wx ? `<small>${wxFail ? '取得できません' : p ? '予報が古い' : '取得中'}</small>` : ''}`;
   else {
     chip.innerHTML = `${p.ws[i] == null ? '' : windArrow(p.wd[i], p.ws[i], 30)}<span><b><i>${p.ws[i] == null ? '--' : dirName(p.wd[i])} </i>${num(p.ws[i], 1)} m/s</b><small>${num(p.temp[i])}℃ ${WX_NAME[p.code[i]] || ''}${Date.now() - p.at > 3 * HOUR ? `（${jst(p.at, { hour: 'numeric' })}取得）` : ''}</small></span>`;
   }
   $('wxBody').hidden = !opt.wx;
   $('wxMsg').textContent = !opt.wx ? (wantFc ? '予報を表示するには、上の項目をオンにしてください。' : '') : !p ? (wxFail ? '予報を取得できませんでした。電波のある場所で「更新」を押してください。' : '予報を取得しています。')
-    : `${jst(p.at, { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}に取得した、画面の中心付近の予報です。${wxFail ? '今は通信できないため、更新できません。' : ''}${i < 0 ? '期限が過ぎているため表示できません。' : ''}`;
+    : `${jst(p.at, { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}に${p.h3 ? '保存' : '取得'}した、画面の中心付近の予報です${p.h3 ? '（3時間ごと）' : ''}。${wxFail ? '今は通信できないため、更新できません。' : ''}${i < 0 ? '期限が過ぎているため表示できません。' : ''}`;
   if (i < 0) { $('wxTable').innerHTML = ''; return; }
   if (!$('weather').open) return;
   const cols = [];
@@ -62,7 +62,7 @@ function drawWx() {
   const row = (name, f) => `<tr><th scope="row">${name}</th>${cols.map(k => `<td>${f(k)}</td>`).join('')}</tr>`;
   const hr = k => +jst(p.t[k] * 1000, { hour: 'numeric', hourCycle: 'h23' }).replace(/\D/g, '');
   // 雨量・降水確率・突風は「その時刻までの1時間」の値なので、次の時刻の値をその時間帯に当てる
-  $('wxTable').innerHTML = `<table>${row('時刻', k => `${k === i || hr(k) === 0 ? `<i>${jst(p.t[k] * 1000, { month: 'numeric', day: 'numeric' })}</i>` : ''}${hr(k)}時`)}${row('天気', k => WX_NAME[p.code[k]] || '--')}${row('気温 ℃', k => num(p.temp[k]))}${row('雨 mm', k => p.rain[k + 1] > 0 ? `<b class="wet">${num(p.rain[k + 1], 1)}</b>` : num(p.rain[k + 1]))}${row('降水確率 %', k => num(p.prob[k + 1]))}${row('風向', k => p.wd[k] == null ? '--' : windArrow(p.wd[k], p.ws[k], 26) + `<br>${dirName(p.wd[k])}`)}${row('風速 m/s', k => p.ws[k] == null ? '--' : `<b class="spd" style="border-color:${windColor(p.ws[k])}">${num(p.ws[k], 1)}</b>`)}${row('突風 m/s', k => num(p.wg[k + 1], 1))}</table>`;
+  $('wxTable').innerHTML = `<table>${row('時刻', k => `${k === i || hr(k) === 0 ? `<i>${jst(p.t[k] * 1000, { month: 'numeric', day: 'numeric' })}</i>` : ''}${hr(k)}時`)}${row('天気', k => WX_NAME[p.code[k]] || '--')}${row('気温 ℃', k => num(p.temp[k]))}${row(p.h3 ? '雨 mm/3h' : '雨 mm', k => p.rain[k + 1] > 0 ? `<b class="wet">${num(p.rain[k + 1], 1)}</b>` : num(p.rain[k + 1]))}${p.h3 ? '' : row('降水確率 %', k => num(p.prob[k + 1]))}${row('風向', k => p.wd[k] == null ? '--' : windArrow(p.wd[k], p.ws[k], 26) + `<br>${dirName(p.wd[k])}`)}${row('風速 m/s', k => p.ws[k] == null ? '--' : `<b class="spd" style="border-color:${windColor(p.ws[k])}">${num(p.ws[k], 1)}</b>`)}${row('突風 m/s', k => num(p.wg[k + 1], 1))}</table>`;
 }
 
 /* ---------- 予報レイヤ（風速・気温・降水量） ---------- */
@@ -86,31 +86,154 @@ function fcGrid(step, ring) { // 面をなめらかにつなぐため、画面�
     for (let lo = Math.floor(b.getWest() / step) - ring; lo <= Math.ceil(b.getEast() / step) + ring; lo++) out.push([la, lo]);
   return out;
 }
-let fcFailAt = 0, fcJob = '', fcBusy = false, fcRetry = 0;
+let fcFailAt = 0, fcJob = '', fcBusy = 0, fcRetry = 0; // fcBusy: 取り過ぎで断られた時の、取り直せる時刻
 async function loadFc() {
   drawFc();
-  if (!wxMode() || Date.now() - fcFailAt < 60e3) return;
-  const now = Date.now(), step = fcStepDeg(), need = fcGrid(step, 1).map(p => fcKey(...p, step)).filter(k => !fcPts.has(k) || now - fcPts.get(k).at > FC_FRESH).slice(0, 260), job = need.join('|');
+  if (!wxMode() || Date.now() - fcFailAt < 60e3 || Date.now() < fcBusy) return;
+  const now = Date.now(), step = fcStepDeg(), need = fcGrid(step, 1).map(p => fcKey(...p, step)).filter(k => !fcPts.has(k) || now - fcPts.get(k).at > FC_FRESH).filter(k => { const s = packFor(...k.split(',').map(Number), now); return !s || now - s.p.at > FC_FRESH || s.g.step > step; }).slice(0, 260), job = need.join('|');
   if (!need.length || job === fcJob) return;
   fcJob = job;
   try {
-    const ll = need.map(k => k.split(','));
-    const j = [].concat(await wxFetch(`${WX_API}?latitude=${ll.map(p => p[0])}&longitude=${ll.map(p => p[1])}&hourly=wind_speed_10m,wind_direction_10m,temperature_2m,precipitation&temporal_resolution=hourly_3&wind_speed_unit=ms&timeformat=unixtime&timezone=Asia%2FTokyo&forecast_days=7&cell_selection=nearest`));
+    const j = await wxPoints(need);
     j.forEach(({ hourly: h }, i) => { fcPts.delete(need[i]); fcPts.set(need[i], { at: now, t0: h.time[0], ws: h.wind_speed_10m, wd: h.wind_direction_10m, tp: h.temperature_2m, pr: h.precipitation }); });
     while (fcPts.size > 1500) fcPts.delete(fcPts.keys().next().value);
     pref('fcPts', [...fcPts].slice(-260)); // 圏外で直前の範囲を見られるように残す
     fcFailAt = 0;
-    fcBusy = false;
-  } catch (e) { fcFailAt = Date.now(); fcBusy = !!e.busy; clearTimeout(fcRetry); if (fcBusy) fcRetry = setTimeout(loadFc, 62e3); } // 取り過ぎの時は、1分待って取り直す
+    fcBusy = 0;
+  } catch (e) { fcFailAt = Date.now(); fcBusy = e.until || 0; clearTimeout(fcRetry); if (fcBusy) fcRetry = setTimeout(loadFc, fcBusy - Date.now() + 500); } // 取り過ぎの時は、待ってから取り直す
   if (fcJob === job) fcJob = '';
   drawFc();
 }
 const shownTime = () => opt.rainOn && rainFrames[rainIdx] ? rainFrames[rainIdx].t : Math.max(fcSel, Date.now());
-function fcAt(key, kind, at) { // 降水量は「その時刻までの3時間」の値なので、次の値をその時間帯に当てる
-  const w = fcPts.get(key), i = w ? Math.floor((at - w.t0 * 1000) / SLOT) : -1;
-  if (i < 0 || i >= w.ws.length) return NaN;
-  const v = kind === 'wind' ? w.ws[i] : kind === 'dir' ? w.wd[i] : kind === 'temp' ? w.tp[i] : w.pr[i + 1];
+const livePt = (w, kind, at) => { // 降水量は「その時刻までの3時間」の値なので、次の値をその時間帯に当てる
+  const i = Math.floor((at - w.t0 * 1000) / SLOT), v = i < 0 || i >= w.ws.length ? null : kind === 'wind' ? w.ws[i] : kind === 'dir' ? w.wd[i] : kind === 'temp' ? w.tp[i] : w.pr[i + 1];
   return v == null ? NaN : v;
+};
+function fcSrc(key, at) { // その地点の予報の出どころ。通信で得た値と保存した値の、新しい方を使う
+  const w = fcPts.get(key), live = w && livePt(w, 'wind', at) === livePt(w, 'wind', at) ? w : null, s = packFor(...key.split(',').map(Number), at);
+  return live && (!s || live.at >= s.p.at) ? { at: live.at, w: live } : s ? { at: s.p.at, s } : null;
+}
+function fcAt(key, kind, at) {
+  const r = fcSrc(key, at);
+  return !r ? NaN : r.w ? livePt(r.w, kind, at) : packVal(r.s, kind, at);
+}
+
+/* ---------- 地図と一緒に保存する予報 ---------- */
+// 範囲の中は細かい格子、周囲 約80km は粗い格子で7日分を持つ。画像と同じ保存領域に 'fc:範囲のid' で入れる
+const PACK = { wind: ['wind_speed_10m', 10], dir: ['wind_direction_10m', 1], temp: ['temperature_2m', 10], rain: ['precipitation', 10], gust: ['wind_gusts_10m', 10], code: ['weather_code', 1] };
+let packs = [], packBusy = false;
+const wxUsed = []; // 直近の取得地点数。1分の上限に当たらないよう間を空ける
+async function wxPoints(keys, more = '') {
+  const ll = keys.map(k => k.split(','));
+  wxUsed.push([Date.now(), keys.length]);
+  const j = [].concat(await wxFetch(`${WX_API}?latitude=${ll.map(p => p[0])}&longitude=${ll.map(p => p[1])}&hourly=wind_speed_10m,wind_direction_10m,temperature_2m,precipitation${more}&temporal_resolution=hourly_3&wind_speed_unit=ms&timeformat=unixtime&timezone=Asia%2FTokyo&forecast_days=7&cell_selection=nearest`));
+  if (j.length !== keys.length) throw Error('地点数が合わない');
+  return j;
+}
+const padBox = (b, d = .75) => ({ n: b.n + d, s: b.s - d, w: b.w - d, e: b.e + d });
+function packGrids(b) {
+  const fit = (b, steps, max) => {
+    for (const step of steps) {
+      const a0 = Math.floor(b.s / step), b0 = Math.floor(b.w / step), na = Math.ceil(b.n / step) - a0 + 1, nb = Math.ceil(b.e / step) - b0 + 1;
+      if (na * nb <= max || step === steps[steps.length - 1]) return { step, a0, b0, na, nb };
+    }
+  };
+  return [fit(b, [.05, .1, .15, .2, .25, .5, 1, 2, 5], 80), fit(padBox(b), [.25, .5, 1, 2, 5], 120)];
+}
+const packKeys = g => Array.from({ length: g.na * g.nb }, (_, i) => fcKey(g.a0 + Math.floor(i / g.nb), g.b0 + i % g.nb, g.step));
+function packFor(lat, lng, at) { // この地点と時刻を含む保存済みの予報。細かい格子を優先し、3時間以上古ければ新しい方にする
+  let best = null, top = -1;
+  for (const p of packs) {
+    const i = Math.floor((at - p.t0 * 1000) / SLOT);
+    if (i < 0 || i >= p.n) continue;
+    p.g.forEach((g, fine) => {
+      const y = lat / g.step - g.a0, x = lng / g.step - g.b0, score = p.at + (fine ? 0 : SLOT);
+      if (score > top && y > -1e-6 && x > -1e-6 && y < g.na - 1 + 1e-6 && x < g.nb - 1 + 1e-6) { top = score; best = { p, g, x: Math.max(0, x), y: Math.max(0, y) }; }
+    });
+  }
+  return best;
+}
+function packVal({ p, g, x, y }, kind, at) {
+  const i = Math.floor((at - p.t0 * 1000) / SLOT) + (kind === 'rain' ? 1 : 0), k = kind === 'dir' ? 'wind' : kind;
+  if (i < 0 || i >= p.n) return NaN;
+  const a = Math.min(g.na - 1, Math.floor(y + 1e-6)), b = Math.min(g.nb - 1, Math.floor(x + 1e-6)), ty = Math.max(0, y - a), tx = Math.max(0, x - b);
+  const val = (n, c) => { const v = g.d[n][c * p.n + i]; return v === -32768 ? NaN : v / PACK[n][1]; };
+  let s = 0, u = 0, w = 0, near = NaN, most = 0;
+  for (const [da, db, t] of [[0, 0, (1 - ty) * (1 - tx)], [0, 1, (1 - ty) * tx], [1, 0, ty * (1 - tx)], [1, 1, ty * tx]]) {
+    if (t < 1e-5) continue;
+    const c = (a + da) * g.nb + b + db, v = val(k, c);
+    if (t > most) { most = t; near = v; }
+    s += v * t;
+    if (kind === 'dir') { const r = val('dir', c) * Math.PI / 180; u += v * Math.sin(r) * t; w += v * Math.cos(r) * t; }
+  }
+  return kind === 'code' ? near : kind === 'dir' ? (Math.atan2(u, w) * 180 / Math.PI + 360) % 360 : s;
+}
+async function loadPacks() {
+  packs = await store('tiles', 'readonly', s => s.getAll(IDBKeyRange.bound('fc:', 'fc;'))).catch(() => []) || [];
+  drawFc(); drawWx();
+}
+const packOf = id => packs.find(p => p.id === id);
+const wait = ms => new Promise(r => setTimeout(r, ms));
+// 戻り値: 失敗の説明。うまくいけば ''
+async function savePacks(list, say, stop = () => false) {
+  const got = new Map();
+  for (const [n, a] of list.entries()) {
+    const g = packGrids(a.b), keys = g.map(packKeys), need = [...new Set(keys.flat())].filter(k => !got.has(k)), head = list.length > 1 ? `${n + 1}/${list.length} ` : '';
+    for (let i = 0, tries = 0; i < need.length;) {
+      const part = need.slice(i, i + 100);
+      while (!stop()) {
+        while (wxUsed.length && Date.now() - wxUsed[0][0] > 61e3) wxUsed.shift();
+        if (wxUsed.reduce((s, u) => s + u[1], 0) + part.length <= 500) break;
+        say(`${head}1分あたりの取得数の上限に合わせて待っています…`);
+        await wait(1000);
+      }
+      if (stop()) return '予報の保存を中止しました。';
+      say(`${head}「${a.name}」の予報を保存しています…`);
+      try {
+        (await wxPoints(part, ',wind_gusts_10m,weather_code')).forEach((j, k) => got.set(part[k], j.hourly));
+        i += part.length;
+      } catch (e) {
+        if (e.busy && e.until - Date.now() > 120e3) return `予報サービスの取得数の上限に達しました。${jst(e.until + 60e3, { hour: 'numeric', minute: '2-digit' })}以降にもう一度お試しください。`;
+        if (++tries > 2 || !navigator.onLine) return '予報を取得できませんでした。電波のある場所で「予報だけ更新」を押してください。';
+        if (e.busy) wxUsed.push([Date.now(), 500]); else await wait(1500);
+      }
+    }
+    const h0 = got.get(keys[0][0]), len = h0.time.length;
+    const p = { id: a.id, at: Date.now(), t0: h0.time[0], n: len, g: g.map((q, m) => ({ ...q, d: Object.fromEntries(Object.entries(PACK).map(([k, [name, mul]]) => {
+      const out = new Int16Array(keys[m].length * len);
+      keys[m].forEach((key, c) => { const v = got.get(key)[name]; for (let t = 0; t < len; t++) out[c * len + t] = v[t] == null ? -32768 : Math.round(v[t] * mul); });
+      return [k, out];
+    })) })) };
+    try { await store('tiles', 'readwrite', s => s.put(p, 'fc:' + a.id)); } catch { return '端末の空き容量が足りず、予報を保存できませんでした。'; }
+    packs = packs.filter(o => o.id !== a.id).concat(p);
+  }
+  fcFailAt = 0;
+  drawFc(); drawWx();
+  return '';
+}
+async function refreshPacks() {
+  const say = t => { for (const e of document.querySelectorAll('.fcMsg')) e.textContent = t; };
+  if (packBusy) return;
+  if (job) return say('地図の保存が終わってから押してください。');
+  if (!opt.wx) return say('先に「天気」で「風・気温・雨の予報を使う」をオンにしてください。');
+  if (!areas.length) return say('保存した範囲がありません。先に「地図を保存」で範囲を保存してください。');
+  const c = map.getCenter(), here = a => c.lat < a.b.n && c.lat > a.b.s && c.lng > a.b.w && c.lng < a.b.e;
+  const list = areas.filter(a => !packOf(a.id) || Date.now() - packOf(a.id).at > WX_FRESH).sort((a, b) => here(b) - here(a)); // 今見ている範囲から
+  if (!list.length) return say('保存した範囲の予報は最新です（30分以内に取得）。');
+  const lock = on => { packBusy = on; for (const b of document.querySelectorAll('.fcUpd')) b.disabled = on; };
+  lock(true);
+  let bad;
+  try { bad = await savePacks(list, say); } catch { bad = '予報を保存できませんでした。'; }
+  lock(false);
+  say(bad || `${list.length}か所の予報を更新しました。圏外でも${jst(Date.now() + 6 * 24 * HOUR, { month: 'numeric', day: 'numeric' })}まで見られます。`);
+  loadAreas();
+}
+function wxHere() { // 画面の中心の予報。保存した予報の方が新しいか、他にない時はそちらを使う
+  const k = wxKey(), p = wxPlaces[k], [la, lo] = k.split(',').map(Number), now = Date.now(), s = packFor(la, lo, now);
+  if (!s || (p && wxIndex(p.t) >= 0 && p.at >= s.p.at - HOUR)) return p; // 1時間ごとの詳しい予報を優先する
+  const t = Array.from({ length: s.p.n }, (_, i) => s.p.t0 + i * SLOT / 1000), all = (kind, back = 0) => t.map(x => { const v = packVal(s, kind, (x - back) * 1000); return v === v ? v : null; });
+  const g = all('gust'); // 突風は各時刻の直前1時間の値なので、その時間帯の前後の大きい方を使う
+  return { at: s.p.at, h3: true, t, temp: all('temp'), rain: all('rain', SLOT / 1000), code: all('code'), ws: all('wind'), wd: all('dir'), wg: g.map((v, i) => Math.max(v ?? 0, g[i - 1] ?? 0) || null) };
 }
 function drawFc() {
   if (windLayer) { windLayer.remove(); windLayer = null; }
@@ -119,9 +242,12 @@ function drawFc() {
   drawKey();
   if (!on || opt.rainOn) { if (fieldLayer) { fieldLayer.remove(); fieldLayer = null; } } // 雨雲と重ねる時は、色が混ざらないよう面を消す
   if (!on) return;
-  const at = shownTime(), step = fcStepDeg();
+  const at = shownTime(), view = fcStepDeg(), cells = fcGrid(view, 0).map(p => fcKey(...p, view));
+  let step = view;
+  if (packs.length && !cells.some(q => (fcSrc(q, at) || {}).w)) // 保存した予報だけの時は、広い縮尺でも保存した格子の細かさで描く
+    step = Math.min(view, [.25, .5, 1, 2, 5].find(v => v * 256 * 2 ** map.getZoom() / 360 >= 12) || 5);
   if (!opt.rainOn) {
-    const cv = document.createElement('canvas'), b = paintField(cv, k, step, (la, lo) => fcAt(fcKey(la, lo, step), k, at), opt.fcSmooth), old = fieldLayer;
+    const cv = document.createElement('canvas'), b = paintField(cv, k, step, (la, lo) => fcAt(fcKey(la, lo, step), k, at), opt.fcSmooth, fcFailAt || !navigator.onLine ? 1 : 3), old = fieldLayer;
     fieldLayer = b ? L.svgOverlay(cv, b, { pane: 'field', opacity: FC_ALPHA, interactive: false }).addTo(map) : null;
     if (old) old.remove();
   }
@@ -140,8 +266,11 @@ function drawFc() {
     }
     windLayer = L.layerGroup(ms).addTo(map);
   }
-  const got = fcGrid(step, 0).map(p => fcPts.get(fcKey(...p, step))).filter(Boolean), old = got.length ? Math.min(...got.map(p => p.at)) : 0;
-  $('windNote').textContent = !got.length ? (fcBusy ? '続けて取得したため、1分ほど待って取り直します' : fcFailAt ? 'この範囲の予報を取得できません（電波が必要です）' : '予報を取得しています') : Date.now() - old > 4 * HOUR ? `${jst(old, { month: 'numeric', day: 'numeric', hour: 'numeric' })}に取得した予報です` : '';
+  const now = Date.now(), got = (step < view ? fcGrid(step, 0).map(p => fcKey(...p, step)) : cells).map(q => fcSrc(q, at)).filter(Boolean), note = $('windNote');
+  const old = got.length ? Math.min(...got.map(r => r.at)) : 0, age = now - old, when = jst(old, { month: 'numeric', day: 'numeric', hour: 'numeric' });
+  note.classList.toggle('old', !!got.length && age > 12 * HOUR);
+  note.textContent = !got.length ? (at - now > HOUR && cells.some(q => fcSrc(q, now)) ? 'この日時の予報は保存されていません' : now < fcBusy && navigator.onLine ? `取得数の上限に達しました。${fcBusy - now > 120e3 ? jstTime(fcBusy) + 'ごろ' : '1分ほど待って'}取り直します` : fcFailAt || !navigator.onLine ? 'この範囲の予報は保存されていません（電波が必要です）' : '予報を取得しています')
+    : age > 12 * HOUR ? `${when}に取得した古い予報です。外れやすいので注意` : age > 2.5 * HOUR || (age > HOUR && got.some(r => r.s)) || (fcFailAt && age > 60e3) ? `${when}に取得した予報です` : '';
 }
 function drawKey() { // 左の色見本
   const el = $('fcKey'), on = wxMode() && !opt.rainOn;
@@ -235,7 +364,6 @@ function drawBar() {
 let wantFc = '';
 function setFc(k) { // '' で消す
   const was = wxMode();
-  fcBusy = false;
   opt.fc = k;
   if (k) opt.fcLast = k;
   if (opt.rainOn && (k === 'temp' || k === 'rain')) { opt.rainOn = false; $('rainOn').checked = false; loadRain(); } // 雨雲と重ねられるのは風だけ
@@ -255,6 +383,8 @@ function initWeather() {
   map.createPane('wind').style.zIndex = 610;
   for (const n of ['field', 'rain', 'flow', 'wind']) map.getPane(n).style.pointerEvents = 'none';
   wxPlaces = pref('wx') || {};
+  loadPacks();
+  for (const b of document.querySelectorAll('.fcUpd')) b.onclick = refreshPacks;
   const credit = () => map.attributionControl[opt.wx ? 'addAttribution' : 'removeAttribution']('<a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>');
   for (const [id, k] of [['wxOn', 'wx'], ['rainOn', 'rainOn']]) {
     $(id).checked = !!opt[k];
@@ -294,5 +424,6 @@ function initWeather() {
   wxTimer = setInterval(tick, 5 * 60e3);
   document.addEventListener('visibilitychange', tick);
   addEventListener('online', () => { fcFailAt = wxFailAt = 0; tick(); });
+  addEventListener('offline', () => drawFc());
   tick(); drawWx();
 }

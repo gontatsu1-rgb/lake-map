@@ -20,14 +20,24 @@ const fcStep = (kind, v) => { const t = FC[kind].ticks; for (const x of t) if (v
 const WxBase = L.GridLayer.extend({
   createTile(c, done) { return tileCanvas(this, c, done, 256 * Math.min(2, Math.ceil(devicePixelRatio || 1))); },
   async paint(cv, c, early) {
-    const ctx = cv.getContext('2d'), size = cv.width, up = Math.max(0, c.z - 16), road = c.z > ROAD_MIN;
-    const [hill, f] = await Promise.all([
-      getTile(tileUrl('hillshademap', c.z - up, c.x >> up, c.y >> up)).then(b => b && createImageBitmap(new Blob([b], { type: 'image/png' }))).catch(() => undefined),
-      road ? findRoad(c.z - 1, c.x >> 1, c.y >> 1).catch(() => undefined) : undefined]);
-    if (hill === undefined && !f) { // 圏外で、どちらのデータもない所
-      ctx.scale(size / 256, size / 256);
-      return drawTile(ctx, 'std', c, 5, early);
-    }
+    const top = Math.max(0, c.z - 16), road = c.z > ROAD_MIN, ctx = cv.getContext('2d');
+    const bitmap = b => b && createImageBitmap(new Blob([b], { type: 'image/png' })).catch(() => undefined), url = up => tileUrl('hillshademap', c.z - up, c.x >> up, c.y >> up);
+    let up = top, hill, near = road ? await localRoad(c.z - 1, c.x >> 1, c.y >> 1).catch(() => null) : null;
+    for (; c.z - up >= 5; up++) { const b = await localTile(url(up)); if (b !== undefined) { hill = await bitmap(b); break; } }
+    const put = (h, u, f) => inTurn(() => { if (!tileGone(this, c, cv)) { ctx.setTransform(1, 0, 0, 1, 0, 0); this.ground(ctx, c, cv.width, h, u, f); } }, true);
+    const any = hill !== undefined || near, whole = hill !== undefined && up === top && (!road || (near && near.exact));
+    if (any) await put(hill, up, near); // 端末にある分を先に出す
+    if (whole || (any && !online())) return;
+    if (any || (online() && await roughMap(cv, c))) early();
+    const [b, f] = await Promise.all([getTile(url(top)).catch(() => undefined), road ? findRoad(c.z - 1, c.x >> 1, c.y >> 1).catch(() => null) : null]);
+    const h = b === undefined ? hill : await bitmap(b);
+    if (h !== undefined || f) return put(h, b === undefined ? up : top, f);
+    if (any) return;
+    ctx.scale(cv.width / 256, cv.width / 256); // 圏外で、どちらのデータもない所
+    return drawTile(ctx, 'std', c, 5, early);
+  },
+  ground(ctx, c, size, hill, up, f) {
+    const road = c.z > ROAD_MIN;
     const sea = `rgb(${FC_SEA},${FC_SEA},${FC_SEA})`;
     ctx.fillStyle = hill === undefined && f.d ? '#b4b4b4' : sea;
     ctx.fillRect(0, 0, size, size);
@@ -56,13 +66,14 @@ const WxBase = L.GridLayer.extend({
 
 /* ---------- 値を面にする ---------- */
 // at(緯度の番号, 経度の番号) → 値か NaN。画面より広めに描き、指で動かした時に端が切れにくくする
-function paintField(cv, kind, step, at, smooth) {
+// fill: 値のない外側を仮に埋める回数。圏外では、予報のない所まで色が広がらないよう1回にする
+function paintField(cv, kind, step, at, smooth, fill = 3) {
   const z = map.getZoom(), v = map.getPixelBounds(), pad = v.getSize().multiplyBy(.3), box = L.bounds(v.min.subtract(pad), v.max.add(pad)), size = box.getSize(), q = smooth ? 5 : 2;
   const w = Math.ceil(size.x / q), h = Math.ceil(size.y / q), nw = map.unproject(box.min, z), se = map.unproject(box.max, z);
   const a0 = Math.floor(se.lat / step) - 1, b0 = Math.floor(nw.lng / step) - 1, na = Math.ceil(nw.lat / step) + 2 - a0, nb = Math.ceil(se.lng / step) + 2 - b0;
   let g = new Float32Array(na * nb);
   for (let a = 0; a < na; a++) for (let b = 0; b < nb; b++) g[a * nb + b] = at(a0 + a, b0 + b);
-  for (let r = 0; r < 3; r++) { // まだ取得していない外側は、隣の値で仮に埋める
+  for (let r = 0; r < fill; r++) { // まだ取得していない外側は、隣の値で仮に埋める
     const o = g.slice();
     for (let a = 0; a < na; a++) for (let b = 0; b < nb; b++) if (o[a * nb + b] !== o[a * nb + b]) {
       let s = 0, n = 0;

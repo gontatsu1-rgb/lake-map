@@ -78,8 +78,29 @@ function splineAt(start, step, m) { // 各位置で使う4点の先頭と重み
   return { at, w };
 }
 // 重い描画は1枚ずつ順番に行い、間に画面の操作を受け付ける
-let lane = Promise.resolve();
-const inTurn = fn => { const p = lane.then(() => new Promise(r => setTimeout(r))).then(fn); lane = p.catch(() => {}); return p; };
+const mapBusy = () => map._animatingZoom || (map._panAnim && map._panAnim._inProgress);
+// first: 背景の地図など、先に出したいもの。ときどき手を止めて画面の操作と描き替えを通す。触れている間は細かく区切る
+let touched = 0;
+for (const n of ['pointerdown', 'pointermove', 'touchmove', 'wheel']) addEventListener(n, () => { touched = performance.now(); }, { passive: true, capture: true });
+const turns = [[], []];
+let turning = false;
+const inTurn = (fn, first) => new Promise((ok, ng) => { turns[first ? 0 : 1].push([fn, ok, ng]); if (!turning) { turning = true; runTurns(); } });
+let worked = 0; // 前に手を止めてから描いた時間(ms)
+async function runTurns() {
+  for (;;) {
+    if (worked > (performance.now() - touched < 400 ? 10 : 45) || mapBusy()) {
+      for (let i = 0; i < 12; i++) { await new Promise(r => setTimeout(r, i ? 40 : 0)); if (!mapBusy()) break; } // 地図が動いている間は待つ
+      worked = 0;
+    } else await null;
+    const job = turns[0].shift() || turns[1].shift();
+    if (!job) { turning = false; return; }
+    const t = performance.now();
+    try { job[1](job[0]()); } catch (e) { job[2](e); }
+    worked += performance.now() - t;
+  }
+}
+// 画面から外れて捨てられた地図タイルは描かない
+const tileGone = (layer, c, cv) => { const t = layer._tiles && layer._tiles[c.x + ':' + c.y + ':' + c.z]; return !layer._map || !t || t.el !== cv; };
 // 地図タイル c (縮尺8以上) を n 等分した格子点 (n+1)^2 の水深 v。海のデータがなければ null
 async function seaLattice(c, n) {
   const src = await bestSea(c.z, c.x, c.y);
@@ -151,7 +172,7 @@ const SeaLayer = L.GridLayer.extend({
   async paint(cv, c) {
     if (opt.ccm && c.z >= CCM_MIN && await ccmExists(c)) return; // 詳しい図がある所では、粗い線を重ねない
     const n = c.z < 10 || (c.z > 10 && c.z < 15) ? 128 : 64, sea = await seaLattice(c, n);
-    if (sea) await inTurn(() => this.draw(cv, c, n, sea));
+    if (sea) await inTurn(() => { if (!tileGone(this, c, cv)) this.draw(cv, c, n, sea); });
   },
   draw(cv, c, n, { v, fine }) {
     const levels = levelsFor(c.z, fine), segs = contours(v, n, levels);

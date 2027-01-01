@@ -71,7 +71,7 @@ function readMvt(b) {
 function buildRoad(buf) {
   const walk = readMvt(new Uint8Array(buf)), g = new Map(), labels = [];
   const path = key => { let q = g.get(key); if (!q) g.set(key, q = new Path2D()); return q; };
-  const add = (key, geo, area) => { const q = path(key); geo((x, y) => q.moveTo(x, y), (x, y) => q.lineTo(x, y), area ? () => q.closePath() : null); };
+  const add = (key, geo, area) => { const q = path(key); let sx = 0, sy = 0; geo((x, y) => { q.moveTo(sx = x, sy = y); }, (x, y) => q.lineTo(x, y), area ? () => q.lineTo(sx, sy) : null); };
   const at = geo => { let r = null; geo((x, y) => { r ||= [x, y]; }, () => {}); return r; };
   walk('waterarea', (a, geo) => add('water', geo, true));
   walk('landforma', (a, geo) => add(a.ftCode === 7401 ? 'marsh' : a.ftCode === 7403 ? 'sand' : 'other', geo, true));
@@ -114,18 +114,24 @@ function roadData(z, x, y) { // null=データなし / 例外=未保存かつ圏
   const k = roadUrl(z, x, y);
   let q = roadCache.get(k);
   if (q) roadCache.delete(k);
-  else { q = getTile(k).then(b => b && buildRoad(b)); q.catch(() => roadCache.delete(k)); }
+  else { q = getTile(k).then(b => b && inTurn(() => buildRoad(b), true)); q.catch(() => roadCache.delete(k)); }
   roadCache.set(k, q);
   if (roadCache.size > 40) roadCache.delete(roadCache.keys().next().value);
   return q;
 }
 // 縮尺 z の (x,y) を含むデータを、細かいものから探す。{d, z, x, y} / 例外=どれもない
 async function findRoad(z, x, y, min = ROAD_MIN) {
-  let err;
-  for (let up = Math.max(0, z - ROAD_MAX); up <= 6 && z - up >= min; up++) {
-    try { return { d: await roadData(z - up, x >> up, y >> up), z: z - up, x: x >> up, y: y >> up }; } catch (e) { err = e; }
+  const top = Math.max(0, z - ROAD_MAX);
+  try { return { d: await roadData(z - top, x >> top, y >> top), z: z - top, x: x >> top, y: y >> top }; }
+  catch (e) { const f = await localRoad(z, x, y, min); if (f) return f; throw e; }
+}
+async function localRoad(z, x, y, min = ROAD_MIN) { // 端末の中だけを探す。exact=ちょうどの縮尺があった / null=ない
+  const top = Math.max(0, z - ROAD_MAX);
+  for (let up = top; z - up >= min; up++) {
+    const t = [z - up, x >> up, y >> up];
+    if (await localTile(roadUrl(...t)) !== undefined) return { d: await roadData(...t), z: t[0], x: t[1], y: t[2], exact: up === top };
   }
-  throw err || new Error('地図データがありません');
+  return null;
 }
 
 /* ---------- 面と線 ---------- */
@@ -185,13 +191,16 @@ const RoadLayer = L.GridLayer.extend({
   createTile(c, done) { return tileCanvas(this, c, done, 256 * Math.min(2, Math.ceil(devicePixelRatio || 1))); },
   async paint(cv, c, early) {
     const ctx = cv.getContext('2d');
-    let f;
-    try { if (c.z <= ROAD_MIN) throw 0; f = await findRoad(c.z - 1, c.x >> 1, c.y >> 1); }
-    catch { // 広い範囲と、圏外で道路地図を保存していない所は、地形図を出す
-      ctx.scale(cv.width / 256, cv.width / 256);
-      return drawTile(ctx, 'std', c, 5, early);
+    const put = f => inTurn(() => { if (!tileGone(this, c, cv)) drawRoad(ctx, f, c, cv.width); }, true);
+    if (c.z > ROAD_MIN) {
+      const near = await localRoad(c.z - 1, c.x >> 1, c.y >> 1).catch(() => null);
+      if (near) { await put(near); if (near.exact || !online()) return; early(); } // 通信を待つ間、粗い地図を出しておく
+      else if (online() && await roughMap(cv, c)) early();
+      try { const f = await findRoad(c.z - 1, c.x >> 1, c.y >> 1); if (!near || f.z > near.z) await put(f); return; } catch { if (near) return; }
     }
-    drawRoad(ctx, f, c, cv.width);
+    // 広い範囲と、圏外で道路地図を保存していない所は、地形図を出す
+    ctx.scale(cv.width / 256, cv.width / 256);
+    return drawTile(ctx, 'std', c, 5, early);
   }
 });
 
@@ -241,17 +250,25 @@ const RoadLabels = L.Layer.extend({
     this.draw(z, b).catch(() => {});
   },
   async draw(z, view) {
-    const seq = this.seq = (this.seq || 0) + 1, m = this._map, pad = view.getSize().multiplyBy(.3).round(), box = L.bounds(view.min.subtract(pad), view.max.add(pad)), sz = 512, max = 2 ** (z - 1), jobs = [];
+    const seq = this.seq = (this.seq || 0) + 1, m = this._map, pad = view.getSize().multiplyBy(.3).round(), box = L.bounds(view.min.subtract(pad), view.max.add(pad)), sz = 512, max = 2 ** (z - 1), cells = [];
     this.area = box;
     this.areaZ = z;
     const wx = wxMode(); // 予報レイヤの上では白い文字にし、道路番号や施設名は省く
     if (wx || z > ROAD_MIN) for (let y = Math.max(0, Math.floor(box.min.y / sz)); y <= Math.min(max - 1, Math.floor(box.max.y / sz)); y++)
-      for (let x = Math.max(0, Math.floor(box.min.x / sz)); x <= Math.min(max - 1, Math.floor(box.max.x / sz)); x++) jobs.push(findRoad(z - 1, x, y, wx ? 4 : ROAD_MIN).catch(() => null));
-    const found = new Map();
-    let miss = false;
-    for (const f of await Promise.all(jobs)) if (f) found.set(`${f.z}/${f.x}/${f.y}`, f); else miss = true;
+      for (let x = Math.max(0, Math.floor(box.min.x / sz)); x <= Math.min(max - 1, Math.floor(box.max.x / sz)); x++) cells.push([z - 1, x, y, wx ? 4 : ROAD_MIN]);
+    const near = await Promise.all(cells.map(t => localRoad(...t).catch(() => null)));
     if (seq !== this.seq || !this._map) return;
-    if (miss) this.area = null; // 取れなかった所は、次に動かした時に試し直す
+    const rest = near.some(f => !f || !f.exact);
+    if (!rest || near.some(Boolean) || !cells.length) await inTurn(() => { if (seq === this.seq && this._map) this.paint(z, box, wx, near); });
+    if (!rest || !online()) return;
+    const all = await Promise.all(cells.map((t, i) => near[i] && near[i].exact ? near[i] : findRoad(...t).catch(() => null))); // 通信で取れた分を加えて書き直す
+    if (seq !== this.seq || !this._map) return;
+    if (all.some(f => !f)) this.area = null; // 取れなかった所は、次に動かした時に試し直す
+    await inTurn(() => { if (seq === this.seq && this._map) this.paint(z, box, wx, all); });
+  },
+  paint(z, box, wx, tiles) {
+    const m = this._map, found = new Map();
+    for (const f of tiles) if (f) found.set(`${f.z}/${f.x}/${f.y}`, f);
     const size = box.getSize(), dpr = Math.min(2, devicePixelRatio || 1), cv = this.cv, ctx = cv.getContext('2d'), list = [];
     cv.width = Math.round(size.x * dpr); cv.height = Math.round(size.y * dpr);
     cv.style.width = size.x + 'px'; cv.style.height = size.y + 'px';

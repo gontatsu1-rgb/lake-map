@@ -185,3 +185,5 @@ dialog.full[open]{display:flex;flex-direction:column}
 }
 #wx i{font-style:normal}
 @media(max-height:480px) and (max-width:760px){#wx i{display:none}#wx{padding:4px 8px 4px 4px;gap:2px}#wx b{font-size:14px}#wx small{font-size:11px}}
+.fcMsg:empty{display:none}
+#windNote.old{color:#a3160c;font-weight:600}
