@@ -248,8 +248,8 @@ function drawFc() {
     step = Math.min(view, [.25, .5, 1, 2, 5].find(v => v * 256 * 2 ** map.getZoom() / 360 >= 12) || 5);
   if (!opt.rainOn) {
     const cv = document.createElement('canvas'), b = paintField(cv, k, step, (la, lo) => fcAt(fcKey(la, lo, step), k, at), opt.fcSmooth, fcFailAt || !navigator.onLine ? 1 : 3), old = fieldLayer;
-    fieldLayer = b ? L.svgOverlay(cv, b, { pane: 'field', opacity: FC_ALPHA, interactive: false }).addTo(map) : null;
-    if (old) old.remove();
+    fieldLayer = b ? L.svgOverlay(cv, b, { pane: 'field', interactive: false }).addTo(map) : null;
+    if (old) { old.getElement().width = 0; old.remove(); }
   }
   if (flow) {
     if (!flowLayer) flowLayer = new FlowLayer().addTo(map);

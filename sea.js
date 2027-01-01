@@ -168,7 +168,7 @@ function contours(v, n, levels) {
   return out;
 }
 const SeaLayer = L.GridLayer.extend({
-  createTile(c, done) { return tileCanvas(this, c, done, 512); },
+  createTile(c, done) { return tileCanvas(this, c, done, 1); }, // 線のない所では絵の領域を持たない
   async paint(cv, c) {
     if (opt.ccm && c.z >= CCM_MIN && await ccmExists(c)) return; // 詳しい図がある所では、粗い線を重ねない
     const n = c.z < 10 || (c.z > 10 && c.z < 15) ? 128 : 64, sea = await seaLattice(c, n);
@@ -177,6 +177,7 @@ const SeaLayer = L.GridLayer.extend({
   draw(cv, c, n, { v, fine }) {
     const levels = levelsFor(c.z, fine), segs = contours(v, n, levels);
     if (!segs.some(x => x.length)) return;
+    cv.width = cv.height = 512;
     const g = cv.getContext('2d'), s = 256 / n, lines = [], labels = [];
     g.scale(2, 2);
     g.lineCap = 'round';

@@ -241,7 +241,7 @@ const RoadLabels = L.Layer.extend({
     m.on('moveend resize', this.check, this).on('zoomstart', this.hide, this);
     this.check();
   },
-  onRemove(m) { m.off('moveend resize', this.check, this).off('zoomstart', this.hide, this); this.seq = -1; this.cv.remove(); },
+  onRemove(m) { m.off('moveend resize', this.check, this).off('zoomstart', this.hide, this); this.seq = -1; this.cv.remove(); this.cv.width = this.cv.height = 0; },
   hide() { this.cv.style.visibility = 'hidden'; this.area = null; },
   redraw() { this.area = null; if (this._map) this.check(); },
   check() { // 描いた範囲の中を動くだけなら、描き直さない
@@ -250,7 +250,7 @@ const RoadLabels = L.Layer.extend({
     this.draw(z, b).catch(() => {});
   },
   async draw(z, view) {
-    const seq = this.seq = (this.seq || 0) + 1, m = this._map, pad = view.getSize().multiplyBy(.3).round(), box = L.bounds(view.min.subtract(pad), view.max.add(pad)), sz = 512, max = 2 ** (z - 1), cells = [];
+    const seq = this.seq = (this.seq || 0) + 1, m = this._map, pad = view.getSize().multiplyBy(.2).round(), box = L.bounds(view.min.subtract(pad), view.max.add(pad)), sz = 512, max = 2 ** (z - 1), cells = [];
     this.area = box;
     this.areaZ = z;
     const wx = wxMode(); // 予報レイヤの上では白い文字にし、道路番号や施設名は省く
@@ -269,7 +269,7 @@ const RoadLabels = L.Layer.extend({
   paint(z, box, wx, tiles) {
     const m = this._map, found = new Map();
     for (const f of tiles) if (f) found.set(`${f.z}/${f.x}/${f.y}`, f);
-    const size = box.getSize(), dpr = Math.min(2, devicePixelRatio || 1), cv = this.cv, ctx = cv.getContext('2d'), list = [];
+    const size = box.getSize(), dpr = Math.min(2, devicePixelRatio || 1, Math.max(1.25, Math.sqrt(3.2e6 / (size.x * size.y)))), cv = this.cv, ctx = cv.getContext('2d'), list = [];
     cv.width = Math.round(size.x * dpr); cv.height = Math.round(size.y * dpr);
     cv.style.width = size.x + 'px'; cv.style.height = size.y + 'px';
     L.DomUtil.setPosition(cv, box.min.subtract(m.getPixelOrigin()).round());

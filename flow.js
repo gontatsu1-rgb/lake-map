@@ -10,12 +10,13 @@ const FlowLayer = L.Layer.extend({
   },
   onRemove() { cancelAnimationFrame(this.raf); this.cv.remove(); },
   getEvents() {
-    return { movestart: () => { this.moving = true; }, zoomstart: () => { this.moving = true; this.ps = []; this._clear(); }, moveend: () => { this._place(); this.moving = false; }, resize: () => this._place() };
+    return { movestart: () => { this.moving = true; this.cv.style.display = 'none'; }, // 動かしている間は隠し、地図の動きを優先する
+      zoomstart: () => { this.moving = true; this.ps = []; this._clear(); }, moveend: () => { this.cv.style.display = ''; this._place(); this.moving = false; }, resize: () => this._place() };
   },
   _clear() { this.cv.getContext('2d').clearRect(0, 0, this.cv.width, this.cv.height); },
   // 画面に合わせて置き直す。同じ縮尺なら線を途切れさせず、地図が動いた分だけずらす
   _place() {
-    const m = this._map, s = m.getSize(), z = m.getZoom(), o = m.project(m.getCenter(), z).subtract(s.divideBy(2)), r = Math.min(2, devicePixelRatio || 1);
+    const m = this._map, s = m.getSize(), z = m.getZoom(), o = m.project(m.getCenter(), z).subtract(s.divideBy(2)), r = Math.min(2, devicePixelRatio || 1, s.x * s.y > 6e5 ? 1.5 : 2); // 広い画面では少し粗くして軽くする
     if (this.cv.width !== Math.round(s.x * r) || this.cv.height !== Math.round(s.y * r)) {
       this.cv.width = Math.round(s.x * r); this.cv.height = Math.round(s.y * r);
       this.cv.style.width = s.x + 'px'; this.cv.style.height = s.y + 'px';

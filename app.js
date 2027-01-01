@@ -209,10 +209,12 @@ const TileLayer = L.GridLayer.extend({
   initialize(name, o) { this.name = name; L.GridLayer.prototype.initialize.call(this, o); },
   createTile(c, done) { return tileCanvas(this, c, done); },
   async paint(cv, c, early) {
-    if (this.options.near && !this.options.near(c)) return;
+    if (this.options.near && !this.options.near(c)) { cv.width = cv.height = 1; return; }
     return drawTile(cv.getContext('2d'), this.name, c, 5, early);
   }
 });
+// 使い終わった絵の領域をすぐ返す。iPhone・iPad は絵に使える量に上限があり、超えると描かれない所が出る
+L.GridLayer.addInitHook(function () { this.on('tileunload', e => { if (e.tile.tagName === 'CANVAS') e.tile.width = e.tile.height = 0; }); });
 L.GridLayer.mergeOptions({ updateWhenZooming: false }); // 指で拡大している途中の縮尺は読み込まない
 
 /* ---------- 水深（湖水深タイル: 縮尺14、RGB値から 0.01m 単位で復元） ---------- */
@@ -919,7 +921,7 @@ function redrawAll() { baseLayer.redraw(); if (lakeLayer) lakeLayer.redraw(); if
 addEventListener('online', () => { net.bad = net.until = 0; net.pause = 20e3; redrawAll(); setTimeout(loadOverview, 4000); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && net.until && Date.now() > net.until) netProbe(); });
 setTimeout(() => { trimSeen().catch(() => {}).then(loadOverview).catch(() => {}); }, 5000);
-new ResizeObserver(() => map.invalidateSize()).observe($('map'));
+new ResizeObserver(() => requestAnimationFrame(() => map.invalidateSize())).observe($('map'));
 initFc();
 setBase();
 setOld();

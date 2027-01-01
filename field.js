@@ -102,7 +102,7 @@ function paintField(cv, kind, step, at, smooth, fill = 3) {
       any = true;
       if (kind !== 'temp') val = Math.max(0, val);
       const al = kind === 'rain' ? smooth ? Math.max(0, Math.min(1, (val - .08) / .2)) : +(val >= .2) : 1, c = color(val), i = (y * w + x) * 4;
-      d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = al * 255;
+      d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = al * 255 * FC_ALPHA; // 重ねる濃さは絵に含める。表示側で透かすより軽い
     }
   }
   ctx.putImageData(img, 0, 0);
